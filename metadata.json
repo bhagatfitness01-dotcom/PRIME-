@@ -1,0 +1,6 @@
+{
+  "name": "PRIME API FETCHER",
+  "description": "PRIME API FETCHER — Dragon-frame floating WinGo 30s & 1m live API predictor HUD with real-time registration and deposit sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

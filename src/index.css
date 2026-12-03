@@ -1,0 +1,707 @@
+@import "tailwindcss";
+
+:root {
+  --sapphire-bright: #38bdf8;
+  --royal-blue: #2563eb;
+  --cobalt-deep: #1d4ed8;
+  --champagne-gold: #fbbf24;
+  --platinum-ice: #e0f2fe;
+  --abyss-navy: #020614;
+  --panel-navy: #061028;
+  --font-display: 'Chakra Petch', system-ui, sans-serif;
+  --font-body: 'Rajdhani', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #020614;
+  font-family: var(--font-body);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* =========================================================
+   ROYAL SAPPHIRE HUD KEYFRAMES (GPU COMPOSITOR-FRIENDLY)
+========================================================= */
+@keyframes dragonGentleFloat {
+  0% {
+    transform: translate3d(0, 0px, 0) rotate(0deg);
+  }
+  25% {
+    transform: translate3d(0, -5px, 0) rotate(0.35deg);
+  }
+  50% {
+    transform: translate3d(0, 0px, 0) rotate(0deg);
+  }
+  75% {
+    transform: translate3d(0, 5px, 0) rotate(-0.35deg);
+  }
+  100% {
+    transform: translate3d(0, 0px, 0) rotate(0deg);
+  }
+}
+
+@keyframes dragonBorderBreath {
+  0%,
+  100% {
+    filter: drop-shadow(0 0 10px rgba(56, 189, 248, 0.55))
+      drop-shadow(0 0 24px rgba(37, 99, 235, 0.35));
+  }
+  50% {
+    filter: drop-shadow(0 0 18px rgba(56, 189, 248, 0.85))
+      drop-shadow(0 0 38px rgba(251, 191, 36, 0.35));
+  }
+}
+
+@keyframes dragonEyeGlow {
+  0%,
+  100% {
+    opacity: 0.85;
+    filter: drop-shadow(0 0 4px #fde68a);
+  }
+  50% {
+    opacity: 1;
+    filter: drop-shadow(0 0 10px #e0f2fe) drop-shadow(0 0 16px #38bdf8);
+  }
+}
+
+@keyframes dragonScanSweep {
+  0% {
+    transform: translate3d(0, -15%, 0);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.8;
+  }
+  82% {
+    opacity: 0.8;
+  }
+  100% {
+    transform: translate3d(0, 650%, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes plasmaConduitFlow {
+  0% {
+    background-position: 0% 50%;
+  }
+  100% {
+    background-position: 200% 50%;
+  }
+}
+
+@keyframes laserRaySweep {
+  0% {
+    transform: translate3d(-120%, 0, 0);
+  }
+  100% {
+    transform: translate3d(220%, 0, 0);
+  }
+}
+
+@keyframes reactorSpinCW {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes reactorSpinCCW {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(-360deg);
+  }
+}
+
+@keyframes subOrbitA {
+  0% {
+    transform: rotateX(64deg) rotateZ(0deg);
+  }
+  100% {
+    transform: rotateX(64deg) rotateZ(360deg);
+  }
+}
+
+@keyframes subOrbitB {
+  0% {
+    transform: rotateY(64deg) rotateZ(0deg);
+  }
+  100% {
+    transform: rotateY(64deg) rotateZ(-360deg);
+  }
+}
+
+@keyframes subOrbitC {
+  0% {
+    transform: rotateX(45deg) rotateY(45deg) rotateZ(0deg);
+  }
+  100% {
+    transform: rotateX(45deg) rotateY(45deg) rotateZ(360deg);
+  }
+}
+
+@keyframes orbBreath {
+  0%,
+  100% {
+    transform: scale(0.98);
+  }
+  50% {
+    transform: scale(1.03);
+  }
+}
+
+@keyframes waveShiftSlow {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+@keyframes waveShiftFast {
+  0% {
+    transform: translate3d(-50%, 0, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes fabMagneticFloat {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(0, -4px, 0) scale(1.04);
+  }
+}
+
+.dragon-chamfer-outer {
+  clip-path: polygon(
+    18px 0%,
+    calc(100% - 18px) 0%,
+    100% 18px,
+    100% calc(100% - 18px),
+    calc(100% - 18px) 100%,
+    18px 100%,
+    0% calc(100% - 18px),
+    0% 18px
+  );
+}
+
+.dragon-chamfer-inner {
+  clip-path: polygon(
+    16px 0%,
+    calc(100% - 16px) 0%,
+    100% 16px,
+    100% calc(100% - 16px),
+    calc(100% - 16px) 100%,
+    16px 100%,
+    0% calc(100% - 16px),
+    0% 16px
+  );
+}
+
+.dragon-chamfer-sm {
+  clip-path: polygon(
+    8px 0%,
+    calc(100% - 8px) 0%,
+    100% 8px,
+    100% calc(100% - 8px),
+    calc(100% - 8px) 100%,
+    8px 100%,
+    0% calc(100% - 8px),
+    0% 8px
+  );
+}
+
+.dragon-dock-shape {
+  clip-path: polygon(
+    10px 0%,
+    calc(100% - 10px) 0%,
+    100% 10px,
+    100% calc(100% - 10px),
+    calc(100% - 10px) 100%,
+    10px 100%,
+    0% calc(100% - 10px),
+    0% 10px
+  );
+}
+
+.dragon-float-anim {
+  animation: dragonGentleFloat 5.5s ease-in-out infinite;
+}
+
+.dragon-float-paused {
+  animation-play-state: paused !important;
+}
+
+.dragon-border-glow {
+  box-shadow:
+    0 0 20px rgba(56, 189, 248, 0.42),
+    0 0 40px rgba(37, 99, 235, 0.35);
+}
+
+.dragon-eye-pulse {
+  animation: dragonEyeGlow 2s ease-in-out infinite;
+}
+
+.plasma-flow-strip {
+  background: linear-gradient(
+    90deg,
+    rgba(29, 78, 216, 0.65) 0%,
+    #38bdf8 26%,
+    #fde68a 50%,
+    #60a5fa 74%,
+    rgba(29, 78, 216, 0.65) 100%
+  );
+  background-size: 200% 100%;
+  animation: plasmaConduitFlow 0.85s linear infinite;
+}
+
+.scan-sweep-line {
+  animation: dragonScanSweep 3.2s linear infinite;
+}
+
+.laser-ray-sweep {
+  animation: laserRaySweep 2s linear infinite;
+}
+
+.reactor-spin-cw {
+  animation: reactorSpinCW 4.2s linear infinite;
+}
+
+.reactor-spin-ccw {
+  animation: reactorSpinCCW 2.6s linear infinite;
+}
+
+.sub-orbit-a {
+  animation: subOrbitA 2.8s linear infinite;
+}
+
+.sub-orbit-b {
+  animation: subOrbitB 3.1s linear infinite;
+}
+
+.sub-orbit-c {
+  animation: subOrbitC 3.6s linear infinite;
+}
+
+.orb-breath {
+  animation: orbBreath 2.2s ease-in-out infinite;
+}
+
+.wave-shift-slow {
+  animation: waveShiftSlow 3.6s linear infinite;
+}
+
+.wave-shift-fast {
+  animation: waveShiftFast 2.2s linear infinite;
+}
+
+@keyframes cssLiquidWaveSpin {
+  0% {
+    transform: translate3d(-50%, 0, 0) rotate(0deg);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0) rotate(360deg);
+  }
+}
+
+@keyframes cssLiquidWaveSpinReverse {
+  0% {
+    transform: translate3d(-50%, 0, 0) rotate(360deg);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0) rotate(0deg);
+  }
+}
+
+@keyframes cssSignalBarWave {
+  0%,
+  100% {
+    transform: scaleY(0.32);
+    opacity: 0.58;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@keyframes cssRibbonFlowPrimary {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+@keyframes cssRibbonFlowSecondary {
+  0% {
+    transform: translate3d(-50%, 0, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.css-wave-crest-a {
+  animation: cssLiquidWaveSpin 5.2s linear infinite;
+}
+
+.css-wave-crest-b {
+  animation: cssLiquidWaveSpinReverse 3.8s linear infinite;
+}
+
+.css-wave-ribbon-a {
+  will-change: transform;
+  animation: cssRibbonFlowPrimary var(--wave-speed-a, 3.2s) linear infinite;
+}
+
+.css-wave-ribbon-b {
+  will-change: transform;
+  animation: cssRibbonFlowSecondary var(--wave-speed-b, 4.4s) linear infinite;
+}
+
+.css-wave-bar {
+  transform-origin: bottom center;
+  will-change: transform, opacity;
+  animation: cssSignalBarWave var(--bar-speed, 1.35s) ease-in-out infinite;
+}
+
+/* Textured Royal Sapphire + Brushed Titanium + Champagne Gold Interior */
+.dragon-glass-panel {
+  background-color: #03091a;
+  background-image:
+    radial-gradient(ellipse at 50% -8%, rgba(56, 189, 248, 0.28) 0%, transparent 52%),
+    radial-gradient(circle at 88% 92%, rgba(37, 99, 235, 0.28) 0%, transparent 50%),
+    radial-gradient(circle at 12% 76%, rgba(251, 191, 36, 0.1) 0%, transparent 40%),
+    repeating-linear-gradient(
+      45deg,
+      rgba(186, 230, 253, 0.045) 0px,
+      rgba(186, 230, 253, 0.045) 1px,
+      transparent 1px,
+      transparent 5px
+    ),
+    repeating-linear-gradient(
+      -45deg,
+      rgba(1, 5, 16, 0.55) 0px,
+      rgba(1, 5, 16, 0.55) 1px,
+      transparent 1px,
+      transparent 5px
+    ),
+    linear-gradient(
+      154deg,
+      rgba(13, 35, 82, 0.96) 0%,
+      rgba(6, 16, 42, 0.98) 48%,
+      rgba(2, 7, 22, 0.99) 100%
+    );
+  backdrop-filter: blur(14px) saturate(155%);
+  -webkit-backdrop-filter: blur(14px) saturate(155%);
+  box-shadow:
+    inset 0 1.5px 0 rgba(186, 230, 253, 0.45),
+    inset 0 -2px 6px rgba(0, 0, 0, 0.92),
+    inset 0 0 36px rgba(37, 99, 235, 0.28),
+    0 24px 52px rgba(0, 0, 0, 0.88);
+}
+
+.dragon-brand-plate {
+  background-color: #071535;
+  background-image:
+    linear-gradient(180deg, rgba(224, 242, 254, 0.18) 0%, transparent 46%),
+    repeating-linear-gradient(
+      90deg,
+      rgba(186, 230, 253, 0.04) 0px,
+      rgba(186, 230, 253, 0.04) 1px,
+      transparent 1px,
+      transparent 3px
+    ),
+    linear-gradient(90deg, rgba(9, 25, 62, 0.97) 0%, rgba(28, 66, 138, 0.93) 50%, rgba(9, 25, 62, 0.97) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(224, 242, 254, 0.4),
+    inset 0 -1.5px 3px rgba(0, 0, 0, 0.85),
+    0 4px 14px rgba(0, 0, 0, 0.55);
+}
+
+.dragon-glass-card {
+  background-color: #050d24;
+  background-image:
+    linear-gradient(180deg, rgba(186, 230, 253, 0.1) 0%, transparent 26%),
+    repeating-linear-gradient(
+      90deg,
+      rgba(147, 197, 253, 0.032) 0px,
+      rgba(147, 197, 253, 0.032) 1px,
+      transparent 1px,
+      transparent 4px
+    ),
+    repeating-linear-gradient(
+      0deg,
+      rgba(1, 5, 16, 0.34) 0px,
+      rgba(1, 5, 16, 0.34) 1px,
+      transparent 1px,
+      transparent 4px
+    ),
+    linear-gradient(
+      160deg,
+      rgba(16, 42, 96, 0.88) 0%,
+      rgba(7, 19, 48, 0.94) 52%,
+      rgba(3, 8, 24, 0.98) 100%
+    );
+  box-shadow:
+    inset 0 1px 0 rgba(186, 230, 253, 0.32),
+    inset 0 -1.5px 0 rgba(0, 0, 0, 0.88),
+    inset 0 0 24px rgba(37, 99, 235, 0.24);
+}
+
+.dragon-interior-console {
+  background-color: #040b1f;
+  background-image:
+    radial-gradient(circle at 18% 14%, rgba(56, 189, 248, 0.2) 0%, transparent 46%),
+    radial-gradient(circle at 86% 86%, rgba(251, 191, 36, 0.12) 0%, transparent 46%),
+    repeating-linear-gradient(
+      60deg,
+      rgba(186, 230, 253, 0.032) 0px,
+      rgba(186, 230, 253, 0.032) 1px,
+      transparent 1px,
+      transparent 5px
+    ),
+    repeating-linear-gradient(
+      -60deg,
+      rgba(1, 4, 15, 0.44) 0px,
+      rgba(1, 4, 15, 0.44) 1px,
+      transparent 1px,
+      transparent 5px
+    ),
+    linear-gradient(
+      172deg,
+      rgba(14, 38, 88, 0.95) 0%,
+      rgba(6, 16, 42, 0.98) 56%,
+      rgba(2, 6, 18, 0.99) 100%
+    );
+  box-shadow:
+    inset 0 1px 0 rgba(186, 230, 253, 0.3),
+    inset 0 -2px 6px rgba(0, 0, 0, 0.94),
+    inset 0 0 22px rgba(37, 99, 235, 0.22);
+}
+
+.dragon-prediction-armor {
+  background-color: #040b1f;
+  background-image:
+    radial-gradient(circle at 22% 28%, rgba(56, 189, 248, 0.24) 0%, transparent 50%),
+    radial-gradient(circle at 82% 80%, rgba(251, 191, 36, 0.14) 0%, transparent 50%),
+    repeating-linear-gradient(
+      45deg,
+      rgba(186, 230, 253, 0.035) 0px,
+      rgba(186, 230, 253, 0.035) 1px,
+      transparent 1px,
+      transparent 5px
+    ),
+    linear-gradient(
+      165deg,
+      rgba(16, 43, 98, 0.96) 0%,
+      rgba(7, 19, 48, 0.98) 52%,
+      rgba(2, 7, 20, 0.99) 100%
+    );
+  box-shadow:
+    inset 0 1.5px 0 rgba(186, 230, 253, 0.36),
+    inset 0 -2px 6px rgba(0, 0, 0, 0.94),
+    inset 0 0 24px rgba(37, 99, 235, 0.26);
+}
+
+.dragon-tape-cell {
+  background-color: #050d24;
+  background-image:
+    linear-gradient(180deg, rgba(186, 230, 253, 0.1) 0%, transparent 45%),
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.02) 0px,
+      rgba(255, 255, 255, 0.02) 1px,
+      transparent 1px,
+      transparent 2px
+    ),
+    linear-gradient(180deg, rgba(12, 32, 76, 0.92) 0%, rgba(4, 10, 28, 0.97) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(186, 230, 253, 0.22),
+    inset 0 -1px 2px rgba(0, 0, 0, 0.85);
+}
+
+.dragon-glass-dock {
+  background-color: #050f29;
+  background-image:
+    linear-gradient(180deg, rgba(186, 230, 253, 0.14) 0%, transparent 18%),
+    repeating-linear-gradient(
+      135deg,
+      rgba(147, 197, 253, 0.04) 0px,
+      rgba(147, 197, 253, 0.04) 1px,
+      transparent 1px,
+      transparent 5px
+    ),
+    linear-gradient(
+      180deg,
+      rgba(15, 42, 98, 0.96) 0%,
+      rgba(6, 18, 46, 0.98) 55%,
+      rgba(2, 7, 22, 0.99) 100%
+    );
+  backdrop-filter: blur(14px) saturate(155%);
+  -webkit-backdrop-filter: blur(14px) saturate(155%);
+  box-shadow:
+    inset 0 1.5px 0 rgba(186, 230, 253, 0.4),
+    inset 0 -2px 4px rgba(0, 0, 0, 0.88),
+    0 10px 28px rgba(0, 0, 0, 0.72),
+    0 0 24px rgba(37, 99, 235, 0.45);
+}
+
+.dragon-metal-bezel {
+  background: linear-gradient(
+    145deg,
+    #fde68a 0%,
+    #38bdf8 28%,
+    #1d4ed8 64%,
+    #93c5fd 100%
+  );
+}
+
+.dragon-btn-tactile {
+  box-shadow:
+    inset 0 1px 0 rgba(224, 242, 254, 0.36),
+    inset 0 -2px 2px rgba(0, 0, 0, 0.55),
+    0 4px 12px rgba(0, 0, 0, 0.55);
+}
+
+.fab-float {
+  animation: fabMagneticFloat 2.6s ease-in-out infinite;
+}
+
+@keyframes signalResultPulse {
+  0% {
+    transform: scale(1);
+    border-color: rgba(56, 189, 248, 0.92);
+    box-shadow:
+      0 0 0 0 rgba(56, 189, 248, 0.55),
+      inset 0 0 18px rgba(37, 99, 235, 0.35);
+  }
+  38% {
+    transform: scale(1.02);
+    border-color: rgba(253, 230, 138, 0.95);
+    box-shadow:
+      0 0 22px 4px rgba(56, 189, 248, 0.42),
+      inset 0 0 24px rgba(251, 191, 36, 0.2);
+  }
+  100% {
+    transform: scale(1);
+    border-color: rgba(56, 189, 248, 0.38);
+    box-shadow:
+      0 0 0 0 rgba(56, 189, 248, 0),
+      inset 0 0 0 rgba(37, 99, 235, 0);
+  }
+}
+
+@keyframes signalOrbHalo {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.78;
+  }
+  100% {
+    transform: scale(1.42);
+    opacity: 0;
+  }
+}
+
+@keyframes signalTextPop {
+  0% {
+    opacity: 0.45;
+    transform: translate3d(0, 3px, 0) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.signal-result-pulse {
+  animation: signalResultPulse 1.15s cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+.signal-orb-halo {
+  animation: signalOrbHalo 1.05s ease-out 1 forwards;
+}
+
+.signal-text-pop {
+  animation: signalTextPop 0.38s ease-out 1;
+}
+
+@keyframes winStreakGlowPulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 10px rgba(251, 191, 36, 0.55),
+      0 0 22px rgba(56, 189, 248, 0.35),
+      inset 0 0 10px rgba(251, 191, 36, 0.2);
+  }
+  50% {
+    box-shadow:
+      0 0 18px rgba(251, 191, 36, 0.9),
+      0 0 34px rgba(245, 158, 11, 0.55),
+      inset 0 0 16px rgba(253, 230, 138, 0.34);
+  }
+}
+
+.win-streak-glow {
+  animation: winStreakGlowPulse 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dragon-float-anim,
+  .dragon-border-glow,
+  .dragon-eye-pulse,
+  .plasma-flow-strip,
+  .scan-sweep-line,
+  .laser-ray-sweep,
+  .reactor-spin-cw,
+  .reactor-spin-ccw,
+  .sub-orbit-a,
+  .sub-orbit-b,
+  .sub-orbit-c,
+  .orb-breath,
+  .wave-shift-slow,
+  .wave-shift-fast,
+  .css-wave-crest-a,
+  .css-wave-crest-b,
+  .css-wave-ribbon-a,
+  .css-wave-ribbon-b,
+  .css-wave-bar,
+  .fab-float,
+  .signal-result-pulse,
+  .signal-orb-halo,
+  .signal-text-pop,
+  .win-streak-glow {
+    animation: none !important;
+  }
+}
