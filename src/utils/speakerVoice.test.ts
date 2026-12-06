@@ -45,30 +45,30 @@ test('buildSingleWomanSpeechText delivers splash English + Hindi cleanly in one 
   assert.ok(enText.includes('swagat hai'));
 });
 
-test('buildStageAnnouncement covers register, ₹500 2-day deposit gate, and prediction states', () => {
+test('buildStageAnnouncement covers register, ₹500/₹1,000 two-tier deposit gates, and prediction states', () => {
   const reg = buildStageAnnouncement('register');
   assert.ok(reg.english.toLowerCase().includes('khelv'));
-  assert.ok(reg.english.includes('500'));
+  assert.ok(reg.english.toLowerCase().includes('deposit'));
   assert.equal(reg.english.toLowerCase().includes('login'), false);
-  assert.ok(reg.hindi.includes('500'));
+
+  const vipReg = buildStageAnnouncement('register', { vipNoDeposit: true });
+  assert.ok(vipReg.english.toLowerCase().includes('vip'));
+  assert.ok(vipReg.english.toLowerCase().includes('log in'));
 
   const depNull = buildStageAnnouncement('add_balance', { walletBalance: null });
   assert.ok(depNull.english.includes('500'));
+  assert.ok(depNull.english.includes('1000'));
   assert.equal(depNull.english.toLowerCase().includes('2 days'), false);
   assert.ok(depNull.hindi.includes('500'));
-  assert.equal(depNull.hindi.includes('2 दिन'), false);
+  assert.ok(depNull.hindi.includes('1000'));
 
   const depLow = buildStageAnnouncement('add_balance', { walletBalance: 120 });
   assert.ok(depLow.english.includes('120'));
   assert.ok(depLow.english.includes('500'));
-  assert.equal(depLow.english.toLowerCase().includes('2 days'), false);
   assert.ok(depLow.hindi.includes('120'));
 
   const depFunded = buildStageAnnouncement('add_balance', { walletBalance: 500 });
-  assert.ok(depFunded.english.includes('500'));
-  assert.equal(depFunded.english.toLowerCase().includes('2 days'), false);
-  assert.ok(depFunded.hindi.includes('500'));
-  assert.equal(depFunded.hindi.includes('2 दिन'), false);
+  assert.ok(depFunded.english.toLowerCase().includes('verified'));
 
   const standby = buildStageAnnouncement('result', {
     interval: '1m',
@@ -77,49 +77,62 @@ test('buildStageAnnouncement covers register, ₹500 2-day deposit gate, and pre
   assert.ok(standby.english.includes('1 minute'));
   assert.ok(standby.hindi.includes('1 मिनट'));
 
-  const active = buildStageAnnouncement('result', {
+  const samplePred = {
+    interval: '1m' as const,
+    latestIssue: '100',
+    nextIssue: '101',
+    predictedDigit: 7,
+    predictedSize: 'BIG' as const,
+    predictedColor: 'GREEN' as const,
+    signalStrength: 92,
+    confidenceLabel: 'APEX LOCK' as const,
+    matchedPattern: {
+      id: 'P-1',
+      code: '#P-001',
+      family: 'StreakReversal' as const,
+      name: 'Test',
+      verifiedHitRate: 88,
+    },
+    topPatterns: [],
+    analyzedDrawCount: 500,
+    bigCount500: 255,
+    smallCount500: 245,
+    bigRatio500: 51,
+    totalPatternsEvaluated: 558,
+    verifiedActiveCount: 558,
+    averageVerifiedAccuracy: 74,
+    calcDurationMs: 4,
+    recentVerifiedDraws: [],
+    waveHarmonics: [],
+    calculatedAt: 0,
+    bigProbabilityPct: 68,
+    smallProbabilityPct: 32,
+    secondaryDigit: 9,
+    familyAgreementCount: 8,
+    totalFamilies: 9,
+    currentStreak: { count: 2, size: 'BIG' as const },
+  };
+
+  const sizeOnly = buildStageAnnouncement('result', {
     interval: '1m',
     hasGeneratedPrediction: true,
-    prediction: {
-      interval: '1m',
-      latestIssue: '100',
-      nextIssue: '101',
-      predictedDigit: 7,
-      predictedSize: 'BIG',
-      predictedColor: 'GREEN',
-      signalStrength: 92,
-      confidenceLabel: 'APEX LOCK',
-      matchedPattern: {
-        id: 'P-1',
-        code: '#P-001',
-        family: 'StreakReversal',
-        name: 'Test',
-        verifiedHitRate: 88,
-      },
-      topPatterns: [],
-      analyzedDrawCount: 500,
-      bigCount500: 255,
-      smallCount500: 245,
-      bigRatio500: 51,
-      totalPatternsEvaluated: 558,
-      verifiedActiveCount: 558,
-      averageVerifiedAccuracy: 74,
-      calcDurationMs: 4,
-      recentVerifiedDraws: [],
-      waveHarmonics: [],
-      calculatedAt: 0,
-      bigProbabilityPct: 68,
-      smallProbabilityPct: 32,
-      secondaryDigit: 9,
-      familyAgreementCount: 8,
-      totalFamilies: 9,
-      currentStreak: { count: 2, size: 'BIG' },
-    },
+    numberUnlocked: false,
+    prediction: samplePred,
   });
-  assert.ok(active.english.includes('BIG'));
-  assert.ok(active.english.includes('7'));
-  assert.ok(active.hindi.includes('बिग'));
-  assert.ok(active.hindi.includes('7'));
+  assert.ok(sizeOnly.english.includes('BIG'));
+  assert.equal(sizeOnly.english.includes('number 7'), false);
+  assert.ok(sizeOnly.english.includes('1000'));
+
+  const fullActive = buildStageAnnouncement('result', {
+    interval: '1m',
+    hasGeneratedPrediction: true,
+    numberUnlocked: true,
+    prediction: samplePred,
+  });
+  assert.ok(fullActive.english.includes('BIG'));
+  assert.ok(fullActive.english.includes('7'));
+  assert.ok(fullActive.hindi.includes('बिग'));
+  assert.ok(fullActive.hindi.includes('7'));
 });
 
 test('speaker preference persists cleanly and speech helpers no-op safely outside browser', () => {

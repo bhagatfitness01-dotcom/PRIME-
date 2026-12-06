@@ -86,19 +86,20 @@ export function buildStageAnnouncement(
     walletBalance?: number | null;
     prediction?: WinGoPredictionResult | null;
     hasGeneratedPrediction?: boolean;
+    numberUnlocked?: boolean;
     vipNoDeposit?: boolean;
   }
 ): BilingualMessage {
   if (stage === 'register') {
     if (options?.vipNoDeposit) {
       return {
-        english: 'VIP access active. Login or register on KhelV to open live predictions with no deposit.',
-        hindi: 'वीआईपी एक्सेस चालू है। बिना डिपॉजिट के लाइव प्रेडिक्शन खोलने के लिए KhelV पर लॉगिन या रजिस्टर करें।',
+        english: 'VIP access active. Log in or register on KhelV to unlock full predictions immediately.',
+        hindi: 'वीआईपी एक्सेस सक्रिय है। तुरंत फुल प्रेडिक्शन अनलॉक करने के लिए KhelV पर लॉगिन या रजिस्टर करें।',
       };
     }
     return {
-      english: 'Register on KhelV to verify your 500 rupees deposit and open live predictions.',
-      hindi: '500 रुपये डिपॉजिट वेरिफाई करने और लाइव प्रेडिक्शन खोलने के लिए KhelV पर रजिस्टर करें।',
+      english: 'Register on KhelV to open the deposit panel and unlock live predictions.',
+      hindi: 'डिपॉजिट पैनल और लाइव प्रेडिक्शन खोलने के लिए KhelV पर रजिस्टर करें।',
     };
   }
 
@@ -110,19 +111,19 @@ export function buildStageAnnouncement(
     const bal = hasNum ? Math.max(0, Math.round(options.walletBalance as number)) : 0;
     if (hasNum && bal >= 500) {
       return {
-        english: `500 rupees deposit verified. Opening live prediction panel.`,
-        hindi: `500 रुपये डिपॉजिट वेरिफाई हो गया। लाइव प्रेडिक्शन पैनल खुल रहा है।`,
+        english: `Deposit verified. Opening live prediction panel.`,
+        hindi: `डिपॉजिट वेरिफाई हो गया। लाइव प्रेडिक्शन पैनल खुल रहा है।`,
       };
     }
     if (hasNum && bal > 0) {
       return {
-        english: `Current balance is ${bal} rupees. Deposit 500 rupees to open the prediction panel.`,
-        hindi: `बैलेंस ${bal} रुपये है। प्रेडिक्शन पैनल खोलने के लिए 500 रुपये डिपॉजिट करें।`,
+        english: `Current balance is ${bal} rupees. Deposit 500 rupees for Big Small, or 1000 rupees for numbers.`,
+        hindi: `बैलेंस ${bal} रुपये है। बिग स्मॉल के लिए 500 रुपये और नंबर के लिए 1000 रुपये डिपॉजिट करें।`,
       };
     }
     return {
-      english: 'Deposit 500 rupees on KhelV to open live predictions.',
-      hindi: 'लाइव प्रेडिक्शन खोलने के लिए KhelV पर 500 रुपये डिपॉजिट करें।',
+      english: 'Deposit 500 rupees for Big Small predictions, or 1000 rupees to unlock numbers.',
+      hindi: 'बिग स्मॉल के लिए 500 रुपये और नंबर अनलॉक करने के लिए 1000 रुपये डिपॉजिट करें।',
     };
   }
 
@@ -132,9 +133,15 @@ export function buildStageAnnouncement(
 
   if (options?.hasGeneratedPrediction && pred) {
     const sizeHindi = pred.predictedSize === 'BIG' ? 'बिग' : 'स्मॉल';
+    if (options?.numberUnlocked) {
+      return {
+        english: `WinGo ${intervalLabel}. Prediction ${pred.predictedSize}, number ${pred.predictedDigit}, ${pred.signalStrength} percent.`,
+        hindi: `विन्गो ${intervalHindi}। प्रेडिक्शन ${sizeHindi}, नंबर ${pred.predictedDigit}।`,
+      };
+    }
     return {
-      english: `WinGo ${intervalLabel}. Prediction ${pred.predictedSize}, number ${pred.predictedDigit}, ${pred.signalStrength} percent.`,
-      hindi: `विन्गो ${intervalHindi}। प्रेडिक्शन ${sizeHindi}, नंबर ${pred.predictedDigit}।`,
+      english: `WinGo ${intervalLabel}. Prediction ${pred.predictedSize}, ${pred.signalStrength} percent. Deposit 1000 rupees for numbers.`,
+      hindi: `विन्गो ${intervalHindi}। प्रेडिक्शन ${sizeHindi}। नंबर अनलॉक करने के लिए 1000 रुपये डिपॉजिट करें।`,
     };
   }
 

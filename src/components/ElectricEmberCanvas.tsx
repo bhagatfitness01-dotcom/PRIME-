@@ -1,8 +1,15 @@
 import React, { useEffect, useRef } from 'react';
+import {
+  DEFAULT_UI_CONFIG,
+  hexToRgba,
+  resolveThemePalette,
+  type AppUiConfig,
+} from '../utils/adminConfig';
 
 interface ElectricEmberCanvasProps {
   panelRef?: React.RefObject<HTMLDivElement | null>;
   hidden?: boolean;
+  uiConfig?: AppUiConfig;
 }
 
 interface BurstSpark {
@@ -44,9 +51,7 @@ interface AmbientEmber {
   fade: number;
 }
 
-const PALETTE = ['#38bdf8', '#2563eb', '#fde68a', '#e0f2fe', '#60a5fa'];
-
-// Pre-render soft radial glow sprite once so 2D canvas never runs per-frame CPU shadowBlur
+// Pre-render soft radial glow sprite once per theme so 2D canvas never runs per-frame CPU shadowBlur
 function createGlowSprite(color: string): HTMLCanvasElement {
   const sprite = document.createElement('canvas');
   sprite.width = 24;
@@ -56,15 +61,21 @@ function createGlowSprite(color: string): HTMLCanvasElement {
     const grad = sctx.createRadialGradient(12, 12, 1, 12, 12, 11);
     grad.addColorStop(0, '#ffffff');
     grad.addColorStop(0.3, color);
-    grad.addColorStop(1, 'rgba(56,189,248,0)');
+    grad.addColorStop(1, hexToRgba(color, 0));
     sctx.fillStyle = grad;
     sctx.fillRect(0, 0, 24, 24);
   }
   return sprite;
 }
 
-export const ElectricEmberCanvas: React.FC<ElectricEmberCanvasProps> = ({ panelRef, hidden = false }) => {
+export const ElectricEmberCanvas: React.FC<ElectricEmberCanvasProps> = ({
+  panelRef,
+  hidden = false,
+  uiConfig = DEFAULT_UI_CONFIG,
+}) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const themePalette = resolveThemePalette(uiConfig);
+  const themeKey = `${themePalette.left}|${themePalette.right}|${themePalette.accent}`;
 
   useEffect(() => {
     if (hidden) return;
@@ -74,7 +85,14 @@ export const ElectricEmberCanvas: React.FC<ElectricEmberCanvasProps> = ({ panelR
     if (!ctx) return;
 
     const prefersReducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    const sprites = PALETTE.map(createGlowSprite);
+    const colors = [
+      themePalette.left,
+      themePalette.right,
+      themePalette.accent,
+      themePalette.leftSoft,
+      themePalette.rightSoft,
+    ];
+    const sprites = colors.map(createGlowSprite);
 
     let animId = 0;
     let sparks: BurstSpark[] = [];
@@ -134,7 +152,7 @@ export const ElectricEmberCanvas: React.FC<ElectricEmberCanvasProps> = ({ panelR
           tx: x + Math.cos(ang) * dist,
           ty: y + Math.sin(ang) * dist,
           life: 1,
-          color: Math.random() > 0.4 ? '#38bdf8' : '#fde68a',
+          color: Math.random() > 0.5 ? themePalette.left : Math.random() > 0.5 ? themePalette.right : themePalette.accent,
         });
       }
       if (sparks.length > 72) sparks = sparks.slice(-72);
@@ -183,7 +201,7 @@ export const ElectricEmberCanvas: React.FC<ElectricEmberCanvasProps> = ({ panelR
               tx: ox + Math.cos(ang) * len,
               ty: oy + Math.sin(ang) * len,
               life: 1,
-              color: Math.random() > 0.45 ? '#38bdf8' : '#fde68a',
+              color: Math.random() > 0.5 ? themePalette.left : themePalette.right,
             });
           }
         }
@@ -201,7 +219,7 @@ export const ElectricEmberCanvas: React.FC<ElectricEmberCanvasProps> = ({ panelR
       }
 
       shockwaves = shockwaves.filter((w) => w.alpha > 0.04);
-      ctx.strokeStyle = '#38bdf8';
+      ctx.strokeStyle = themePalette.left;
       ctx.lineWidth = 2;
       for (const w of shockwaves) {
         w.radius += w.speed;
@@ -240,7 +258,7 @@ export const ElectricEmberCanvas: React.FC<ElectricEmberCanvasProps> = ({ panelR
       window.removeEventListener('resize', resize);
       window.removeEventListener('pointerdown', onPointerDown);
     };
-  }, [panelRef, hidden]);
+  }, [panelRef, hidden, themeKey]);
 
   if (hidden) return null;
 

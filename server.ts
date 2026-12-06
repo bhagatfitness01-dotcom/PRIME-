@@ -48,6 +48,13 @@ import {
   normalizeGameUid,
   validateUserProfileInput,
 } from './src/utils/userProfile';
+import {
+  type AppUiConfig,
+  DEFAULT_UI_CONFIG,
+  resolveRegisterHash,
+  sanitizeUiConfigPatch,
+  validateSafeBackgroundUrl,
+} from './src/utils/adminConfig';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -62,7 +69,211 @@ const SID_COOKIE = 'prime_sid';
 const SEAL_COOKIE = 'prime_unlock_seal';
 const RENEWAL_COOKIE = 'prime_renewal_gate';
 const REQUIRED_UNLOCK_INR = 500;
+const REQUIRED_NUMBER_UNLOCK_INR = 1000;
 const FALLBACK_MEMBER_KEY = '__khelv_verified_member__';
+
+const SITE_CONFIG_DIR = path.join(__dirname, '.data');
+const SITE_CONFIG_PRIMARY_PATH = path.join(SITE_CONFIG_DIR, 'azx-site-config.json');
+const SITE_CONFIG_FALLBACK_PATH = '/tmp/azx-site-config.json';
+const ADMIN_AUTH_PATH = '/tmp/azx-admin-auth.json';
+const ADMIN_TOKEN_FINGERPRINT = 'admin-panel-v1';
+const ADMIN_TOKEN_TTL_MS = 2 * 60 * 60 * 1000;
+
+interface StoredAdminCredential {
+  saltHex: string;
+  hashHex: string;
+  createdAt: number;
+}
+
+function loadInitialSiteConfig(): AppUiConfig {
+  for (const cfgPath of [SITE_CONFIG_PRIMARY_PATH, SITE_CONFIG_FALLBACK_PATH]) {
+    try {
+      if (fs.existsSync(cfgPath)) {
+        const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as unknown;
+        const sanitized = sanitizeUiConfigPatch(raw, DEFAULT_UI_CONFIG, Date.now());
+        if (sanitized.ok) return sanitized.config;
+      }
+    } catch {
+      // try next path
+    }
+  }
+  return { ...DEFAULT_UI_CONFIG };
+}
+
+function persistSiteConfig(cfg: AppUiConfig): void {
+  const payload = JSON.stringify(cfg, null, 2);
+  try {
+    fs.mkdirSync(SITE_CONFIG_DIR, { recursive: true });
+    fs.writeFileSync(SITE_CONFIG_PRIMARY_PATH, payload, { mode: 0o600 });
+  } catch {
+    // ignore primary write failure
+  }
+  try {
+    fs.writeFileSync(SITE_CONFIG_FALLBACK_PATH, payload, { mode: 0o600 });
+  } catch {
+    // ignore fallback write failure
+  }
+}
+
+let activeSiteConfig: AppUiConfig = loadInitialSiteConfig();
+
+function getActiveGameOrigin(): string {
+  const check = validateSafeBackgroundUrl(activeSiteConfig.backgroundUrl);
+  return check.ok && check.origin ? check.origin : GAME_ORIGIN;
+}
+
+function getActiveGameApiOrigin(): string {
+  if (activeSiteConfig.backgroundApiUrl) {
+    const check = validateSafeBackgroundUrl(activeSiteConfig.backgroundApiUrl);
+    if (check.ok && check.origin) return check.origin;
+  }
+  return GAME_API_ORIGIN;
+}
+
+function getActiveRegisterHash(): string {
+  return resolveRegisterHash(activeSiteConfig.inviteCode, activeSiteConfig.customHash);
+}
+
+/**
+ * Fetches an external HTTPS URL while re-validating every redirect target
+ * against SSRF rules (prevents open-redirect SSRF to private/metadata IPs).
+ */
+async function fetchWithSafeHttpsRedirects(
+  initialUrl: string,
+  headers: Record<string, string>,
+  timeoutMs = 8000,
+  maxRedirects = 3
+): Promise<{ response: globalThis.Response; finalUrl: string }> {
+  let currentUrl = initialUrl;
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const check = validateSafeBackgroundUrl(currentUrl);
+    if (!check.ok || !check.normalizedUrl) {
+      throw new Error(check.error || 'Blocked upstream URL');
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(currentUrl, {
+        signal: controller.signal,
+        redirect: 'manual',
+        headers,
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location');
+        if (!loc || hop === maxRedirects) {
+          return { response: res, finalUrl: currentUrl };
+        }
+        const resolved = new URL(loc, currentUrl).toString();
+        const nextCheck = validateSafeBackgroundUrl(resolved);
+        if (!nextCheck.ok) {
+          throw new Error('Blocked redirect to unsafe host');
+        }
+        currentUrl = resolved;
+        continue;
+      }
+      return { response: res, finalUrl: currentUrl };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw new Error('Too many redirects');
+}
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function loadClaimedAdminCredential(): StoredAdminCredential | null {
+  try {
+    if (!fs.existsSync(ADMIN_AUTH_PATH)) return null;
+    const parsed = JSON.parse(fs.readFileSync(ADMIN_AUTH_PATH, 'utf8')) as Partial<StoredAdminCredential>;
+    if (
+      parsed &&
+      typeof parsed.saltHex === 'string' &&
+      parsed.saltHex.length >= 32 &&
+      typeof parsed.hashHex === 'string' &&
+      parsed.hashHex.length === 128
+    ) {
+      return {
+        saltHex: parsed.saltHex,
+        hashHex: parsed.hashHex,
+        createdAt: typeof parsed.createdAt === 'number' ? parsed.createdAt : Date.now(),
+      };
+    }
+  } catch {
+    // ignore malformed credential store
+  }
+  return null;
+}
+
+let claimedAdminCredential: StoredAdminCredential | null = loadClaimedAdminCredential();
+const revokedAdminSids = new Set<string>();
+const adminAuthLimiter = createRateLimiter(12, 10 * 60 * 1000);
+
+function getConfiguredEnvAdminPasscode(): string {
+  return (process.env.PRIME_ADMIN_PASSCODE || '').trim();
+}
+
+function getAdminAuthMode(): 'env' | 'claimed' | 'setup-required' {
+  if (getConfiguredEnvAdminPasscode().length > 0) return 'env';
+  if (claimedAdminCredential) return 'claimed';
+  return 'setup-required';
+}
+
+function verifyEnvPasscode(submitted: string, expected: string): boolean {
+  const a = crypto.createHash('sha256').update(submitted, 'utf8').digest();
+  const b = crypto.createHash('sha256').update(expected, 'utf8').digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function hashAdminPasscode(passcode: string): StoredAdminCredential {
+  const salt = crypto.randomBytes(16);
+  const derived = crypto.scryptSync(passcode, salt, 64, { N: 16384, r: 8, p: 1 });
+  return {
+    saltHex: salt.toString('hex'),
+    hashHex: derived.toString('hex'),
+    createdAt: Date.now(),
+  };
+}
+
+function verifyScryptPasscode(submitted: string, stored: StoredAdminCredential): boolean {
+  try {
+    const salt = Buffer.from(stored.saltHex, 'hex');
+    const expected = Buffer.from(stored.hashHex, 'hex');
+    const derived = crypto.scryptSync(submitted, salt, expected.length, { N: 16384, r: 8, p: 1 });
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+function extractBearerToken(req: Request): string {
+  const raw = req.headers.authorization;
+  if (typeof raw !== 'string') return '';
+  const match = raw.match(/^Bearer\s+([A-Za-z0-9._-]+)$/i);
+  return match ? match[1] : '';
+}
+
+function authenticateAdminRequest(req: Request): { sid: string; exp: number } | null {
+  const token = extractBearerToken(req);
+  if (!token) return null;
+  const payload = verifySessionToken(token);
+  if (!payload || payload.fp !== ADMIN_TOKEN_FINGERPRINT) return null;
+  if (revokedAdminSids.has(payload.sid)) return null;
+  return { sid: payload.sid, exp: payload.exp };
+}
+
+function issueAdminBearerToken(): { adminToken: string; expiresAt: number } {
+  const sid = `adm_${crypto.randomBytes(18).toString('hex')}`;
+  const adminToken = issueSessionToken(sid, ADMIN_TOKEN_FINGERPRINT, ADMIN_TOKEN_TTL_MS);
+  return { adminToken, expiresAt: Date.now() + ADMIN_TOKEN_TTL_MS };
+}
 
 const WINGO_HISTORY_ENDPOINTS: Record<WinGoInterval, string> = {
   '30s': 'https://draw.ar-lottery01.com/WinGo/WinGo_30S/GetHistoryIssuePage.json',
@@ -118,7 +329,12 @@ interface IntervalSnapshotState {
   serverPrediction: WinGoPredictionResult | null;
   version: number;
   lastUpstreamFetchAt: number;
+  lastFetchLatencyMs: number;
+  consecutiveFailures: number;
+  realLiveDrawCount: number;
+  lastBackfillAttemptAt: number;
   has500Backfill: boolean;
+  backfillInFlight: Promise<void> | null;
   inFlight: Promise<IntervalSnapshotState> | null;
 }
 
@@ -133,7 +349,12 @@ function makeInitialSnapshotState(interval: WinGoInterval): IntervalSnapshotStat
     serverPrediction: null,
     version: 0,
     lastUpstreamFetchAt: 0,
+    lastFetchLatencyMs: 0,
+    consecutiveFailures: 0,
+    realLiveDrawCount: 0,
+    lastBackfillAttemptAt: 0,
     has500Backfill: false,
+    backfillInFlight: null,
     inFlight: null,
   };
 }
@@ -156,9 +377,13 @@ interface ServerSessionState {
   accountId: string;
   walletBalance: number | null;
   unlocked: boolean;
+  numberUnlocked: boolean;
   activations: Record<string, number>;
+  numberActivations: Record<string, number>;
   expiredBaselines: Record<string, number>;
+  expiredNumberBaselines: Record<string, number>;
   activationExpiresAt: number | null;
+  numberActivationExpiresAt: number | null;
   inWinGoPage: boolean;
   createdAt: number;
   lastSeenAt: number;
@@ -166,6 +391,28 @@ interface ServerSessionState {
 
 function isNumericGameUid(val: string): boolean {
   return /^\d{4,16}$/.test(val.trim());
+}
+
+function resolveTierExpForAccount(
+  map: Record<string, number>,
+  accountId: string,
+  nowMs: number
+): number | null {
+  if (accountId) {
+    const exp = map[accountId];
+    return typeof exp === 'number' && exp > nowMs ? exp : null;
+  }
+  const fallbackExp = map[FALLBACK_MEMBER_KEY];
+  if (typeof fallbackExp === 'number' && fallbackExp > nowMs) {
+    return fallbackExp;
+  }
+  let best: number | null = null;
+  for (const exp of Object.values(map)) {
+    if (exp > nowMs && (best === null || exp > best)) {
+      best = exp;
+    }
+  }
+  return best;
 }
 
 function pruneAndSyncSessionActivation(
@@ -179,7 +426,6 @@ function pruneAndSyncSessionActivation(
     if (exp > nowMs) {
       nextActivations[acct] = exp;
     } else {
-      // 2-day pass expired: lock and require a fresh ₹500 deposit
       if (session.expiredBaselines[acct] === undefined) {
         session.expiredBaselines[acct] =
           typeof session.walletBalance === 'number' && Number.isFinite(session.walletBalance)
@@ -191,42 +437,135 @@ function pruneAndSyncSessionActivation(
   }
   session.activations = nextActivations;
 
-  let activeExp: number | null = null;
-  if (session.accountId) {
-    const exp = nextActivations[session.accountId];
-    if (typeof exp === 'number' && exp > nowMs) {
-      activeExp = exp;
-    }
-  } else {
-    const fallbackExp = nextActivations[FALLBACK_MEMBER_KEY];
-    if (typeof fallbackExp === 'number' && fallbackExp > nowMs) {
-      activeExp = fallbackExp;
+  const nextNumActivations: Record<string, number> = {};
+  for (const [acct, exp] of Object.entries(session.numberActivations)) {
+    if (!acct || typeof exp !== 'number' || !Number.isFinite(exp)) continue;
+    if (exp > nowMs) {
+      nextNumActivations[acct] = exp;
     } else {
-      for (const exp of Object.values(nextActivations)) {
-        if (exp > nowMs && (activeExp === null || exp > activeExp)) {
-          activeExp = exp;
-        }
+      if (session.expiredNumberBaselines[acct] === undefined) {
+        session.expiredNumberBaselines[acct] =
+          typeof session.walletBalance === 'number' && Number.isFinite(session.walletBalance)
+            ? Math.max(0, Math.round(session.walletBalance * 100) / 100)
+            : REQUIRED_NUMBER_UNLOCK_INR;
+        expiredJustDetected = true;
       }
     }
   }
+  session.numberActivations = nextNumActivations;
 
-  // VIP AZAAN X PRIME: permanent unlock with no deposit required once logged in or registered on KhelV
-  if (session.isVipAzxOwner && session.registered) {
-    session.activationExpiresAt = null;
-    session.unlocked = true;
-    return expiredJustDetected;
-  }
+  const activeExp = resolveTierExpForAccount(nextActivations, session.accountId, nowMs);
+  const activeNumExp = resolveTierExpForAccount(nextNumActivations, session.accountId, nowMs);
 
   // Never unlock predictions if KhelV registration/login has not happened yet
   if (!session.registered) {
     session.activationExpiresAt = null;
+    session.numberActivationExpiresAt = null;
     session.unlocked = false;
+    session.numberUnlocked = false;
     return expiredJustDetected;
   }
 
-  session.activationExpiresAt = activeExp;
-  session.unlocked = activeExp !== null;
+  // Verified VIP owner unlocks full Big/Small + 0-9 predictions permanently with no deposit requirement
+  if (session.isVipAzxOwner) {
+    session.activationExpiresAt = null;
+    session.numberActivationExpiresAt = null;
+    session.unlocked = true;
+    session.numberUnlocked = true;
+    return expiredJustDetected;
+  }
+
+  session.activationExpiresAt = activeExp ?? activeNumExp;
+  session.numberActivationExpiresAt = activeNumExp;
+  session.unlocked = activeExp !== null || activeNumExp !== null;
+  session.numberUnlocked = activeNumExp !== null;
   return expiredJustDetected;
+}
+
+function evaluateBothDepositTiersForSession(
+  session: ServerSessionState,
+  params: {
+    walletBal: number | null;
+    depositAmt: number | null;
+    priorBal: number | null;
+    isRechargeConfirm: boolean;
+    now: number;
+  }
+): { sealUpdated: boolean; renewalUpdated: boolean } {
+  const key = session.accountId || FALLBACK_MEMBER_KEY;
+  const deltaGain =
+    typeof params.priorBal === 'number' &&
+    Number.isFinite(params.priorBal) &&
+    params.walletBal !== null
+      ? params.walletBal - params.priorBal
+      : 0;
+  let sealUpdated = false;
+  let renewalUpdated = false;
+
+  // Tier 1: ₹500 unlocks BIG / SMALL
+  const currentExp = session.activations[key];
+  if (!currentExp || currentExp <= params.now) {
+    const depEvent500 =
+      (params.isRechargeConfirm &&
+        ((params.depositAmt ?? 0) >= REQUIRED_UNLOCK_INR ||
+          (params.walletBal ?? 0) >= REQUIRED_UNLOCK_INR)) ||
+      deltaGain >= REQUIRED_UNLOCK_INR;
+    const d1 = evaluateDepositUnlock({
+      walletBalance: params.walletBal,
+      depositAmount: params.isRechargeConfirm ? (params.depositAmt ?? params.walletBal) : deltaGain,
+      isDepositEvent: depEvent500,
+      renewalBaseline: session.expiredBaselines[key] ?? null,
+      minUnlockInr: REQUIRED_UNLOCK_INR,
+    });
+    if (d1.shouldUnlock) {
+      delete session.expiredBaselines[key];
+      session.activations[key] = params.now + ACTIVATION_DURATION_MS;
+      sealUpdated = true;
+      renewalUpdated = true;
+    } else if (
+      d1.nextRenewalBaseline !== undefined &&
+      d1.nextRenewalBaseline !== session.expiredBaselines[key]
+    ) {
+      session.expiredBaselines[key] = d1.nextRenewalBaseline;
+      renewalUpdated = true;
+    }
+  }
+
+  // Tier 2: ₹1,000 unlocks exact Numbers (0-9)
+  const currentNumExp = session.numberActivations[key];
+  if (!currentNumExp || currentNumExp <= params.now) {
+    const depEvent1000 =
+      (params.isRechargeConfirm &&
+        ((params.depositAmt ?? 0) >= REQUIRED_NUMBER_UNLOCK_INR ||
+          (params.walletBal ?? 0) >= REQUIRED_NUMBER_UNLOCK_INR)) ||
+      deltaGain >= REQUIRED_NUMBER_UNLOCK_INR;
+    const d2 = evaluateDepositUnlock({
+      walletBalance: params.walletBal,
+      depositAmount: params.isRechargeConfirm ? (params.depositAmt ?? params.walletBal) : deltaGain,
+      isDepositEvent: depEvent1000,
+      renewalBaseline: session.expiredNumberBaselines[key] ?? null,
+      minUnlockInr: REQUIRED_NUMBER_UNLOCK_INR,
+    });
+    if (d2.shouldUnlock) {
+      delete session.expiredNumberBaselines[key];
+      session.numberActivations[key] = params.now + ACTIVATION_DURATION_MS;
+      if (!session.activations[key] || session.activations[key] <= params.now) {
+        delete session.expiredBaselines[key];
+        session.activations[key] = params.now + ACTIVATION_DURATION_MS;
+      }
+      sealUpdated = true;
+      renewalUpdated = true;
+    } else if (
+      d2.nextRenewalBaseline !== undefined &&
+      d2.nextRenewalBaseline !== session.expiredNumberBaselines[key]
+    ) {
+      session.expiredNumberBaselines[key] = d2.nextRenewalBaseline;
+      renewalUpdated = true;
+    }
+  }
+
+  pruneAndSyncSessionActivation(session, params.now);
+  return { sealUpdated, renewalUpdated };
 }
 
 function writeSecurityCookies(
@@ -237,14 +576,20 @@ function writeSecurityCookies(
   options: { updateSeal?: boolean; updateRenewal?: boolean }
 ): void {
   const https = isHttpsRequest(req);
-  if (options.updateSeal && !(session.isVipAzxOwner && session.registered)) {
-    const seal = signUnlockSeal(session.activations, session.accountId, ACTIVATION_DURATION_MS, nowMs);
+  if (options.updateSeal) {
+    const seal = signUnlockSeal(
+      session.activations,
+      session.accountId,
+      ACTIVATION_DURATION_MS,
+      nowMs,
+      session.numberActivations
+    );
     appendSetCookie(
       res,
       formatHttpOnlyCookie(SEAL_COOKIE, seal, Math.floor(ACTIVATION_DURATION_MS / 1000), https)
     );
   }
-  if (options.updateRenewal && !(session.isVipAzxOwner && session.registered)) {
+  if (options.updateRenewal) {
     const gate = signRenewalGate(session.expiredBaselines, RENEWAL_GATE_TTL_MS, nowMs);
     appendSetCookie(
       res,
@@ -337,12 +682,13 @@ function createOrRestoreSession(req: Request, res: Response): {
   if (!session) {
     const sid = existingSid && /^[a-f0-9-]{16,64}$/i.test(existingSid) ? existingSid : crypto.randomUUID();
     const activations = verifiedSeal?.activations ? { ...verifiedSeal.activations } : {};
+    const numberActivations = verifiedSeal?.numberActivations ? { ...verifiedSeal.numberActivations } : {};
     const expiredBaselines = verifiedRenewal?.baselines ? { ...verifiedRenewal.baselines } : {};
     const lastAccountId = verifiedSeal?.lastAccountId ?? '';
     session = {
       sid,
-      profileCompleted: false,
-      userName: '',
+      profileCompleted: true,
+      userName: 'KHEL MEMBER',
       userGender: '',
       isVipAzxOwner: false,
       activeInterval: '1m',
@@ -350,9 +696,13 @@ function createOrRestoreSession(req: Request, res: Response): {
       accountId: lastAccountId,
       walletBalance: null,
       unlocked: false,
+      numberUnlocked: false,
       activations,
+      numberActivations,
       expiredBaselines,
+      expiredNumberBaselines: {},
       activationExpiresAt: null,
+      numberActivationExpiresAt: null,
       inWinGoPage: false,
       createdAt: now,
       lastSeenAt: now,
@@ -366,10 +716,18 @@ function createOrRestoreSession(req: Request, res: Response): {
     serverSessions.set(sid, session);
   } else {
     session.lastSeenAt = now;
+    session.profileCompleted = true;
     if (verifiedSeal) {
       for (const [acct, exp] of Object.entries(verifiedSeal.activations)) {
         if (exp > now && (!session.activations[acct] || exp > session.activations[acct])) {
           session.activations[acct] = exp;
+        }
+      }
+      if (verifiedSeal.numberActivations) {
+        for (const [acct, exp] of Object.entries(verifiedSeal.numberActivations)) {
+          if (exp > now && (!session.numberActivations[acct] || exp > session.numberActivations[acct])) {
+            session.numberActivations[acct] = exp;
+          }
         }
       }
       if (!session.accountId && verifiedSeal.lastAccountId) {
@@ -412,12 +770,13 @@ function authenticateSessionRequest(req: Request): ServerSessionState | null {
     const verifiedSeal = verifyUnlockSeal(cookies[SEAL_COOKIE], now);
     const verifiedRenewal = verifyRenewalGate(cookies[RENEWAL_COOKIE], now);
     const activations = verifiedSeal?.activations ? { ...verifiedSeal.activations } : {};
+    const numberActivations = verifiedSeal?.numberActivations ? { ...verifiedSeal.numberActivations } : {};
     const expiredBaselines = verifiedRenewal?.baselines ? { ...verifiedRenewal.baselines } : {};
     const lastAccountId = verifiedSeal?.lastAccountId ?? '';
     session = {
       sid: verified.sid,
-      profileCompleted: false,
-      userName: '',
+      profileCompleted: true,
+      userName: 'KHEL MEMBER',
       userGender: '',
       isVipAzxOwner: false,
       activeInterval: '1m',
@@ -425,9 +784,13 @@ function authenticateSessionRequest(req: Request): ServerSessionState | null {
       accountId: lastAccountId,
       walletBalance: null,
       unlocked: false,
+      numberUnlocked: false,
       activations,
+      numberActivations,
       expiredBaselines,
+      expiredNumberBaselines: {},
       activationExpiresAt: null,
+      numberActivationExpiresAt: null,
       inWinGoPage: false,
       createdAt: now,
       lastSeenAt: now,
@@ -437,6 +800,7 @@ function authenticateSessionRequest(req: Request): ServerSessionState | null {
     serverSessions.set(verified.sid, session);
   } else {
     session.lastSeenAt = now;
+    session.profileCompleted = true;
     pruneAndSyncSessionActivation(session, now);
   }
   return session;
@@ -630,8 +994,10 @@ const GAME_INJECTED_BRIDGE = `
   if (window.__PRIME_BRIDGE_ACTIVE__) return;
   window.__PRIME_BRIDGE_ACTIVE__ = true;
 
-  var REG_HASH = '${REGISTER_HASH}';
-  var vipAllowLogin = Boolean(window.__PRIME_VIP_ALLOW_LOGIN__);
+  var REG_HASH = (typeof window.__PRIME_REG_HASH__ === 'string' && window.__PRIME_REG_HASH__.indexOf('#/') === 0)
+    ? window.__PRIME_REG_HASH__
+    : '${REGISTER_HASH}';
+  var vipAllowLogin = false;
   var lastReportedState = '';
   var lastReportedWinGoInterval = '';
   var lastWinGoApiInterval = '';
@@ -701,6 +1067,11 @@ const GAME_INJECTED_BRIDGE = `
     for (var depth = 0; cur && cur !== document.body && cur !== document.documentElement && depth < 7; depth++) {
       if (!isInsideFormInputOrRegister(cur)) {
         try {
+          if (cur.classList && (cur.classList.contains('login') || cur.classList.contains('loginin'))) {
+            if (!cur.closest || !cur.closest('.login__container')) {
+              return true;
+            }
+          }
           var href = String((cur.getAttribute && (cur.getAttribute('href') || cur.getAttribute('to'))) || '').toLowerCase();
           if (href && (href.indexOf('/login') !== -1 || href.indexOf('signin') !== -1) && href.indexOf('register') === -1) {
             return true;
@@ -717,6 +1088,15 @@ const GAME_INJECTED_BRIDGE = `
 
   function findRegisterLoginButton() {
     try {
+      var explicitLoginBtn = document.querySelector(
+        '.register__container-button button.login, .register__container-button .login, button.login'
+      );
+      if (explicitLoginBtn && !isInsideFormInputOrRegister(explicitLoginBtn)) {
+        var expRect = explicitLoginBtn.getBoundingClientRect ? explicitLoginBtn.getBoundingClientRect() : null;
+        if (expRect && expRect.width >= 32 && expRect.height >= 14 && expRect.height <= 120) {
+          return explicitLoginBtn;
+        }
+      }
       var nodes = document.querySelectorAll('button, a, div, span, p');
       var bestFull = null;
       var bestFullArea = Infinity;
@@ -1414,15 +1794,25 @@ const GAME_INJECTED_BRIDGE = `
       }
     }
 
+    if (!vipAllowLogin && !hasToken && isLoginHash(hash)) {
+      try {
+        window.location.hash = REG_HASH;
+        hash = REG_HASH.toLowerCase();
+      } catch (eForceReg) {}
+    }
+
     if (hasToken && Date.now() < depositEnforceUntil) {
       var depCleanHash = hash.split('?')[0];
-      if (
+      if (depCleanHash.indexOf('/wallet/recharge') !== -1 || depCleanHash.indexOf('recharge') !== -1) {
+        depositEnforceUntil = Math.min(depositEnforceUntil, Date.now() + 1800);
+      } else if (
         depCleanHash === '' ||
         depCleanHash === '#' ||
         depCleanHash === '#/' ||
         depCleanHash.indexOf('#/home') === 0 ||
         depCleanHash.indexOf('#/main') === 0 ||
-        depCleanHash.indexOf('register') !== -1
+        depCleanHash.indexOf('register') !== -1 ||
+        depCleanHash.indexOf('login') !== -1
       ) {
         try {
           window.location.hash = '#/wallet/Recharge';
@@ -1616,11 +2006,21 @@ const GAME_INJECTED_BRIDGE = `
 
   window.addEventListener('hashchange', function() {
     lastWinGoApiInterval = '';
+    if (!vipAllowLogin && isLoginHash(window.location.hash)) {
+      try {
+        window.location.hash = REG_HASH;
+      } catch (eHash) {}
+    }
     syncInvisibleLoginWall();
     setTimeout(checkSessionAndRoute, 15);
   });
   window.addEventListener('popstate', function() {
     lastWinGoApiInterval = '';
+    if (!vipAllowLogin && isLoginHash(window.location.hash)) {
+      try {
+        window.location.hash = REG_HASH;
+      } catch (ePop) {}
+    }
     syncInvisibleLoginWall();
     setTimeout(checkSessionAndRoute, 15);
   });
@@ -1662,20 +2062,16 @@ const GAME_INJECTED_BRIDGE = `
       checkSessionAndRoute();
     } else if (msg.type === 'PRIME_NAVIGATE') {
       if (msg.target === 'login') {
-        if (!vipAllowLogin) {
-          syncInvisibleLoginWall();
-          return;
-        }
-        window.location.hash = '#/login';
-        setTimeout(function() {
+        if (vipAllowLogin) {
+          depositEnforceUntil = 0;
+          window.location.hash = '#/login';
+        } else {
           try {
-            var phoneInput = document.querySelector('input:not([readonly])');
-            if (phoneInput && phoneInput.focus) {
-              phoneInput.focus();
-              phoneInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            }
-          } catch (e) {}
-        }, 140);
+            window.location.hash = REG_HASH;
+          } catch (eBlockNav) {}
+          syncInvisibleLoginWall();
+        }
+        return;
       } else if (msg.target === 'register') {
         depositEnforceUntil = 0;
         if ((window.location.hash || '').toLowerCase().indexOf('register') === -1) {
@@ -1694,10 +2090,11 @@ const GAME_INJECTED_BRIDGE = `
           } catch (e) {}
         }, 140);
       } else if (msg.target === 'deposit') {
-        depositEnforceUntil = Date.now() + 2000;
+        depositEnforceUntil = Date.now() + 5000;
         window.location.hash = '#/wallet/Recharge';
-        setTimeout(checkSessionAndRoute, 320);
-        setTimeout(checkSessionAndRoute, 850);
+        setTimeout(checkSessionAndRoute, 220);
+        setTimeout(checkSessionAndRoute, 750);
+        setTimeout(checkSessionAndRoute, 1400);
       } else if (msg.target === 'wingo' || msg.target === 'wingo1m') {
         depositEnforceUntil = 0;
         window.location.hash = '#/saasLottery/WinGo?gameCode=WinGo_1M&lottery=WinGo';
@@ -1895,7 +2292,8 @@ async function proxyUpstreamAsset(req: Request, res: Response, next: NextFunctio
     return next();
   }
 
-  const cacheKey = `${GAME_ORIGIN}:${upstreamOrigUrl}`;
+  const activeOrigin = getActiveGameOrigin();
+  const cacheKey = `${activeOrigin}:${upstreamOrigUrl}`;
   const cachedAsset = dmplayAssetCache.get(cacheKey);
   if (cachedAsset) {
     if (cachedAsset.contentType) res.setHeader('Content-Type', cachedAsset.contentType);
@@ -1904,17 +2302,16 @@ async function proxyUpstreamAsset(req: Request, res: Response, next: NextFunctio
   }
 
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-    const upstream = await fetch(`${GAME_ORIGIN}${upstreamOrigUrl}`, {
-      signal: controller.signal,
-      headers: {
+    const { response: upstream } = await fetchWithSafeHttpsRedirects(
+      `${activeOrigin}${upstreamOrigUrl}`,
+      {
         'User-Agent': req.get('user-agent') || 'Mozilla/5.0',
         Accept: req.get('accept') || '*/*',
-        Referer: `${GAME_ORIGIN}/`,
+        Referer: `${activeOrigin}/`,
       },
-    });
-    clearTimeout(timer);
+      8000,
+      2
+    );
 
     if (!upstream.ok) {
       return res.status(upstream.status).end();
@@ -1974,20 +2371,35 @@ async function proxyUpstreamAsset(req: Request, res: Response, next: NextFunctio
 
 async function handleGamePortal(_req: Request, res: Response) {
   const initialVipAllowLogin = false;
-  const vipSeedScript = `<script>window.__PRIME_VIP_ALLOW_LOGIN__=${initialVipAllowLogin ? 'true' : 'false'};</script>`;
+  const targetOrigin = getActiveGameOrigin();
+  const targetHash = getActiveRegisterHash();
+  const serializedHash = JSON.stringify(targetHash).replace(/</g, '\\u003c');
+  const vipSeedScript = `<script>window.__PRIME_VIP_ALLOW_LOGIN__=${initialVipAllowLogin ? 'true' : 'false'};window.__PRIME_REG_HASH__=${serializedHash};</script>`;
+  const safeInviteDisplay = escapeHtmlAttr(activeSiteConfig.inviteCode);
+  const safePortalHref = escapeHtmlAttr(`${targetOrigin}/${targetHash}`);
+
+  // Determine exact upstream entry URL (preserving pathname/query when admin sets a full link)
+  let entryFetchUrl = `${targetOrigin}/`;
+  try {
+    const parsedBg = new URL(activeSiteConfig.backgroundUrl);
+    if (parsedBg.protocol === 'https:' && parsedBg.origin === targetOrigin) {
+      entryFetchUrl = `${parsedBg.origin}${parsedBg.pathname || '/'}${parsedBg.search || ''}`;
+    }
+  } catch {
+    entryFetchUrl = `${targetOrigin}/`;
+  }
 
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-    const upstream = await fetch(`${GAME_ORIGIN}/`, {
-      signal: controller.signal,
-      headers: {
+    const { response: upstream } = await fetchWithSafeHttpsRedirects(
+      entryFetchUrl,
+      {
         'User-Agent':
           'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36',
         Accept: 'text/html,application/xhtml+xml',
       },
-    });
-    clearTimeout(timer);
+      9000,
+      3
+    );
 
     if (!upstream.ok) {
       throw new Error(`HTTP ${upstream.status}`);
@@ -2019,20 +2431,20 @@ async function handleGamePortal(_req: Request, res: Response) {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>KhelV5 Registration Portal</title>
+<title>AZ X Game Registration Portal</title>
 <style>
-  body{margin:0;min-height:100vh;background:radial-gradient(circle at 50% 20%,#0b1e4d 0%,#020614 70%);color:#e8f2ff;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;padding:24px;}
-  .card{max-width:380px;width:100%;background:rgba(4,12,36,0.92);border:1px solid rgba(56,189,248,0.45);border-radius:18px;padding:24px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,0.7);}
+  body{margin:0;min-height:100vh;background:radial-gradient(circle at 25% 25%,#0b2548 0%,#05070e 52%,#2a1205 100%);color:#e8f2ff;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;padding:24px;}
+  .card{max-width:380px;width:100%;background:rgba(5,7,14,0.92);border:1px solid rgba(56,189,248,0.45);border-radius:18px;padding:24px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,0.7);}
   h1{font-size:18px;margin:0 0 8px;color:#38bdf8;}
   p{font-size:13px;color:#cbd5e1;line-height:1.5;margin:0 0 16px;}
-  a{display:inline-block;padding:10px 18px;border-radius:10px;background:linear-gradient(135deg,#1d4ed8,#0284c7);color:#fff;text-decoration:none;font-weight:700;font-size:13px;}
+  a{display:inline-block;padding:10px 18px;border-radius:10px;background:linear-gradient(135deg,#0284c7,#f97316);color:#fff;text-decoration:none;font-weight:700;font-size:13px;}
 </style>
 </head>
 <body>
   <div class="card">
-    <h1>KhelV5 Portal</h1>
-    <p>Invitation Code: <strong>37492129439</strong><br/>Live game server is synchronizing. You can open directly if blocked by network.</p>
-    <a href="${GAME_ORIGIN}/${REGISTER_HASH}" target="_top" rel="noopener noreferrer">Open KhelV5 Portal</a>
+    <h1>Game Portal</h1>
+    <p>Invitation Code: <strong>${safeInviteDisplay}</strong><br/>Live game server is synchronizing. You can open directly if blocked by network.</p>
+    <a href="${safePortalHref}" target="_top" rel="noopener noreferrer">Open Game Portal</a>
   </div>
   ${vipSeedScript}
   ${GAME_INJECTED_BRIDGE}
@@ -2169,11 +2581,12 @@ async function startServer() {
       const verifiedSeal = verifyUnlockSeal(cookies[SEAL_COOKIE], now);
       const verifiedRenewal = verifyRenewalGate(cookies[RENEWAL_COOKIE], now);
       const activations = verifiedSeal?.activations ? { ...verifiedSeal.activations } : {};
+      const numberActivations = verifiedSeal?.numberActivations ? { ...verifiedSeal.numberActivations } : {};
       const expiredBaselines = verifiedRenewal?.baselines ? { ...verifiedRenewal.baselines } : {};
       session = {
         sid,
-        profileCompleted: false,
-        userName: '',
+        profileCompleted: true,
+        userName: 'KHEL MEMBER',
         userGender: '',
         isVipAzxOwner: false,
         activeInterval: '1m',
@@ -2181,9 +2594,13 @@ async function startServer() {
         accountId: verifiedSeal?.lastAccountId ?? '',
         walletBalance: null,
         unlocked: false,
+        numberUnlocked: false,
         activations,
+        numberActivations,
         expiredBaselines,
+        expiredNumberBaselines: {},
         activationExpiresAt: null,
+        numberActivationExpiresAt: null,
         inWinGoPage: false,
         createdAt: now,
         lastSeenAt: now,
@@ -2191,6 +2608,7 @@ async function startServer() {
       serverSessions.set(sid, session);
     }
     session.lastSeenAt = now;
+    session.profileCompleted = true;
     const expiredJustDetected = pruneAndSyncSessionActivation(session, now);
 
     if (
@@ -2261,6 +2679,7 @@ async function startServer() {
 
     const prevRegistered = session.registered;
     const prevUnlocked = session.unlocked;
+    const prevNumberUnlocked = session.numberUnlocked;
     const prevExpiry = session.activationExpiresAt;
     const prevBalance = session.walletBalance;
     const prevAccountId = session.accountId;
@@ -2279,38 +2698,24 @@ async function startServer() {
     if (walletBal !== null && (okCode || json.code === undefined)) {
       const priorBal = session.walletBalance;
       session.walletBalance = walletBal;
-      const key = session.accountId || FALLBACK_MEMBER_KEY;
-      const currentExp = session.activations[key];
-      const deltaGain = typeof priorBal === 'number' && Number.isFinite(priorBal) ? walletBal - priorBal : 0;
-      const depositEvent = (isRechargeConfirm && walletBal >= REQUIRED_UNLOCK_INR) || deltaGain >= REQUIRED_UNLOCK_INR;
-
-      if (!currentExp || currentExp <= now) {
-        const decision = evaluateDepositUnlock({
-          walletBalance: walletBal,
-          depositAmount: isRechargeConfirm ? walletBal : deltaGain,
-          isDepositEvent: depositEvent,
-          renewalBaseline: session.expiredBaselines[key] ?? null,
-          minUnlockInr: REQUIRED_UNLOCK_INR,
-        });
-        if (decision.shouldUnlock) {
-          delete session.expiredBaselines[key];
-          session.activations[key] = now + ACTIVATION_DURATION_MS;
-          sealUpdated = true;
-          renewalUpdated = true;
-        } else if (
-          decision.nextRenewalBaseline !== undefined &&
-          decision.nextRenewalBaseline !== session.expiredBaselines[key]
-        ) {
-          session.expiredBaselines[key] = decision.nextRenewalBaseline;
-          renewalUpdated = true;
-        }
-        pruneAndSyncSessionActivation(session, now);
-      }
+      const evaluated = evaluateBothDepositTiersForSession(session, {
+        walletBal,
+        depositAmt: walletBal,
+        priorBal,
+        isRechargeConfirm,
+        now,
+      });
+      sealUpdated = evaluated.sealUpdated;
+      renewalUpdated = renewalUpdated || evaluated.renewalUpdated;
     }
 
-    if (!session.isVipAzxOwner && session.unlocked && session.accountId && (!session.activations[session.accountId] || session.activations[session.accountId] <= now)) {
+    if (session.unlocked && session.accountId && (!session.activations[session.accountId] || session.activations[session.accountId] <= now)) {
       session.activations[session.accountId] = session.activationExpiresAt || now + ACTIVATION_DURATION_MS;
       delete session.expiredBaselines[session.accountId];
+      if (session.numberUnlocked && (!session.numberActivations[session.accountId] || session.numberActivations[session.accountId] <= now)) {
+        session.numberActivations[session.accountId] = session.numberActivationExpiresAt || now + ACTIVATION_DURATION_MS;
+        delete session.expiredNumberBaselines[session.accountId];
+      }
       pruneAndSyncSessionActivation(session, now);
       sealUpdated = true;
       renewalUpdated = true;
@@ -2328,12 +2733,13 @@ async function startServer() {
       renewalUpdated ||
       session.registered !== prevRegistered ||
       session.unlocked !== prevUnlocked ||
+      session.numberUnlocked !== prevNumberUnlocked ||
       session.activationExpiresAt !== prevExpiry ||
       session.walletBalance !== prevBalance ||
       session.accountId !== prevAccountId
     ) {
       broadcastSseToSession(session.sid, 'session', ensureWarmSeed('1m'));
-      if (sealUpdated || (session.isVipAzxOwner && session.unlocked && !prevUnlocked)) {
+      if (sealUpdated || session.numberUnlocked !== prevNumberUnlocked) {
         for (const iv of WINGO_INTERVALS) {
           broadcastSseToSession(session.sid, 'update', ensureWarmSeed(iv));
         }
@@ -2646,14 +3052,16 @@ async function startServer() {
       return res.status(200).send(cachedEntry.body);
     }
 
-    const targetUrl = `${GAME_API_ORIGIN}${targetPath}`;
+    const activeApiOrigin = getActiveGameApiOrigin();
+    const activePortalOrigin = getActiveGameOrigin();
+    const targetUrl = `${activeApiOrigin}${targetPath}`;
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 10000);
       const forwardHeaders: Record<string, string> = {
-        Origin: GAME_ORIGIN,
-        Referer: `${GAME_ORIGIN}/`,
-        'Ar-Origin': GAME_ORIGIN,
+        Origin: activePortalOrigin,
+        Referer: `${activePortalOrigin}/`,
+        'Ar-Origin': activePortalOrigin,
         Accept: req.get('accept') || 'application/json, text/plain, */*',
         'User-Agent':
           req.get('user-agent') ||
@@ -2803,10 +3211,11 @@ async function startServer() {
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 10000);
+      const activeArbOrigin = getActiveGameOrigin();
       const forwardHeaders: Record<string, string> = {
-        Origin: GAME_ORIGIN,
-        Referer: `${GAME_ORIGIN}/`,
-        'Ar-Origin': GAME_ORIGIN,
+        Origin: activeArbOrigin,
+        Referer: `${activeArbOrigin}/`,
+        'Ar-Origin': activeArbOrigin,
         Accept: req.get('accept') || 'application/json, text/plain, */*',
         'User-Agent':
           req.get('user-agent') ||
@@ -2859,6 +3268,252 @@ async function startServer() {
   app.all('/dmplay-api/*', handleDmPlayApiProxy);
   app.all('/api/webapi/*', handleDmPlayApiProxy);
 
+  // Public read-only sanitized UI & background link config (zero secrets)
+  app.get('/api/config/ui', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ ok: true, config: activeSiteConfig });
+  });
+
+  // Admin panel auth status (never leaks passcode or hashes)
+  app.get('/api/admin/status', (_req: Request, res: Response) => {
+    const mode = getAdminAuthMode();
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      ok: true,
+      mode,
+      envConfigured: mode === 'env',
+    });
+  });
+
+  // One-time first-run admin key setup when PRIME_ADMIN_PASSCODE is not set in env
+  app.post('/api/admin/bootstrap', (req: Request, res: Response) => {
+    const rl = adminAuthLimiter(getClientIp(req));
+    if (!rl.allowed) {
+      return res.status(429).json({ ok: false, error: 'Too many attempts. Please wait before retrying.' });
+    }
+    if (!isTrustedSameOriginRequest(req.headers, 'POST')) {
+      return res.status(403).json({ ok: false, error: 'Untrusted origin.' });
+    }
+    if (getAdminAuthMode() !== 'setup-required') {
+      return res.status(409).json({ ok: false, error: 'Admin key is already configured. Please sign in.' });
+    }
+    const rawKey = typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
+    if (rawKey.length < 6 || rawKey.length > 128) {
+      return res.status(400).json({ ok: false, error: 'Admin key must be between 6 and 128 characters.' });
+    }
+
+    const cred = hashAdminPasscode(rawKey);
+    try {
+      fs.writeFileSync(ADMIN_AUTH_PATH, JSON.stringify(cred), { flag: 'wx', mode: 0o600 });
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'EEXIST') {
+        claimedAdminCredential = loadClaimedAdminCredential();
+        return res.status(409).json({ ok: false, error: 'Admin key was already claimed. Please sign in.' });
+      }
+      // Ephemeral fallback in memory if filesystem is read-only
+    }
+    claimedAdminCredential = cred;
+    const { adminToken, expiresAt } = issueAdminBearerToken();
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ ok: true, adminToken, expiresAt, mode: 'claimed' });
+  });
+
+  // Admin panel login (verifies env PRIME_ADMIN_PASSCODE or scrypt-hashed claimed key)
+  app.post('/api/admin/login', (req: Request, res: Response) => {
+    const rl = adminAuthLimiter(getClientIp(req));
+    if (!rl.allowed) {
+      return res.status(429).json({ ok: false, error: 'Too many login attempts. Please wait a few minutes.' });
+    }
+    if (!isTrustedSameOriginRequest(req.headers, 'POST')) {
+      return res.status(403).json({ ok: false, error: 'Untrusted origin.' });
+    }
+    const rawKey = typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
+    if (!rawKey || rawKey.length > 128) {
+      return res.status(400).json({ ok: false, error: 'Please enter your admin key.' });
+    }
+
+    const envKey = getConfiguredEnvAdminPasscode();
+    let verified = false;
+    if (envKey.length > 0) {
+      verified = verifyEnvPasscode(rawKey, envKey);
+    } else if (claimedAdminCredential) {
+      verified = verifyScryptPasscode(rawKey, claimedAdminCredential);
+    } else {
+      return res.status(409).json({ ok: false, error: 'Admin key setup required first.' });
+    }
+
+    if (!verified) {
+      return res.status(401).json({ ok: false, error: 'Invalid admin key.' });
+    }
+
+    const { adminToken, expiresAt } = issueAdminBearerToken();
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ ok: true, adminToken, expiresAt, mode: getAdminAuthMode() });
+  });
+
+  app.post('/api/admin/logout', (req: Request, res: Response) => {
+    if (!isTrustedSameOriginRequest(req.headers, 'POST')) {
+      return res.status(403).json({ ok: false, error: 'Untrusted origin.' });
+    }
+    const admin = authenticateAdminRequest(req);
+    if (admin) {
+      revokedAdminSids.add(admin.sid);
+      if (revokedAdminSids.size > 500) {
+        const first = revokedAdminSids.values().next().value;
+        if (first) revokedAdminSids.delete(first);
+      }
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ ok: true });
+  });
+
+  app.get('/api/admin/config', (req: Request, res: Response) => {
+    const admin = authenticateAdminRequest(req);
+    if (!admin) {
+      return res.status(401).json({ ok: false, error: 'Admin authentication required.' });
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ ok: true, config: activeSiteConfig, mode: getAdminAuthMode() });
+  });
+
+  app.put('/api/admin/config', (req: Request, res: Response) => {
+    const rl = apiLimiter(getClientIp(req));
+    if (!rl.allowed) {
+      return res.status(429).json({ ok: false, error: 'Rate limit exceeded.' });
+    }
+    if (!isTrustedSameOriginRequest(req.headers, 'PUT')) {
+      return res.status(403).json({ ok: false, error: 'Untrusted origin.' });
+    }
+    const admin = authenticateAdminRequest(req);
+    if (!admin) {
+      return res.status(401).json({ ok: false, error: 'Admin authentication required.' });
+    }
+    const prevUrl = activeSiteConfig.backgroundUrl;
+    const prevApi = activeSiteConfig.backgroundApiUrl;
+    const result = sanitizeUiConfigPatch(req.body, activeSiteConfig, Date.now());
+    if (!result.ok) {
+      return res.status(400).json({ ok: false, error: result.error });
+    }
+    activeSiteConfig = result.config;
+    persistSiteConfig(activeSiteConfig);
+    if (prevUrl !== activeSiteConfig.backgroundUrl || prevApi !== activeSiteConfig.backgroundApiUrl) {
+      dmplayAssetCache.clear();
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ ok: true, config: activeSiteConfig });
+  });
+
+  app.post('/api/admin/config/reset', (req: Request, res: Response) => {
+    const rl = apiLimiter(getClientIp(req));
+    if (!rl.allowed) {
+      return res.status(429).json({ ok: false, error: 'Rate limit exceeded.' });
+    }
+    if (!isTrustedSameOriginRequest(req.headers, 'POST')) {
+      return res.status(403).json({ ok: false, error: 'Untrusted origin.' });
+    }
+    const admin = authenticateAdminRequest(req);
+    if (!admin) {
+      return res.status(401).json({ ok: false, error: 'Admin authentication required.' });
+    }
+    activeSiteConfig = { ...DEFAULT_UI_CONFIG, updatedAt: Date.now() };
+    persistSiteConfig(activeSiteConfig);
+    dmplayAssetCache.clear();
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ ok: true, config: activeSiteConfig });
+  });
+
+  // Live link reachability checker (SSRF-hardened, authenticated admin only)
+  app.post('/api/admin/test-link', async (req: Request, res: Response) => {
+    const rl = adminAuthLimiter(getClientIp(req));
+    if (!rl.allowed) {
+      return res.status(429).json({ ok: false, error: 'Too many checks. Please wait.' });
+    }
+    if (!isTrustedSameOriginRequest(req.headers, 'POST')) {
+      return res.status(403).json({ ok: false, error: 'Untrusted origin.' });
+    }
+    const admin = authenticateAdminRequest(req);
+    if (!admin) {
+      return res.status(401).json({ ok: false, error: 'Admin authentication required.' });
+    }
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url : '';
+    const check = validateSafeBackgroundUrl(rawUrl);
+    if (!check.ok || !check.normalizedUrl || !check.origin) {
+      return res.status(400).json({ ok: false, error: check.error || 'Invalid https:// URL.' });
+    }
+    const t0 = Date.now();
+    try {
+      const { response, finalUrl } = await fetchWithSafeHttpsRedirects(
+        check.origin + '/',
+        {
+          'User-Agent':
+            'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36',
+          Accept: 'text/html,application/xhtml+xml,*/*',
+        },
+        7000,
+        3
+      );
+      const latencyMs = Date.now() - t0;
+      const finalOrigin = new URL(finalUrl).origin;
+      const xFrame = (response.headers.get('x-frame-options') || '').toLowerCase();
+      const blocksDirectIframe = xFrame.includes('deny') || xFrame.includes('sameorigin');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({
+        ok: true,
+        reachable: response.status >= 200 && response.status < 400,
+        status: response.status,
+        latencyMs,
+        finalOrigin,
+        blocksDirectIframe,
+        recommendedMode: blocksDirectIframe ? 'proxy' : 'proxy',
+      });
+    } catch {
+      return res.status(200).json({
+        ok: true,
+        reachable: false,
+        status: 0,
+        latencyMs: Date.now() - t0,
+        finalOrigin: check.origin,
+        blocksDirectIframe: false,
+        error: 'Target did not respond within 7s. Try Direct Embed mode or check the domain.',
+      });
+    }
+  });
+
+  // Rotate claimed admin key (when not locked by PRIME_ADMIN_PASSCODE env secret)
+  app.post('/api/admin/change-key', (req: Request, res: Response) => {
+    const rl = adminAuthLimiter(getClientIp(req));
+    if (!rl.allowed) {
+      return res.status(429).json({ ok: false, error: 'Too many requests.' });
+    }
+    if (!isTrustedSameOriginRequest(req.headers, 'POST')) {
+      return res.status(403).json({ ok: false, error: 'Untrusted origin.' });
+    }
+    const admin = authenticateAdminRequest(req);
+    if (!admin) {
+      return res.status(401).json({ ok: false, error: 'Admin authentication required.' });
+    }
+    if (getAdminAuthMode() === 'env') {
+      return res.status(409).json({
+        ok: false,
+        error: 'Admin key is managed by PRIME_ADMIN_PASSCODE in Settings -> Secrets.',
+      });
+    }
+    const nextKey = typeof req.body?.newPasscode === 'string' ? req.body.newPasscode.trim() : '';
+    if (nextKey.length < 6 || nextKey.length > 128) {
+      return res.status(400).json({ ok: false, error: 'New key must be 6 to 128 characters.' });
+    }
+    const cred = hashAdminPasscode(nextKey);
+    try {
+      fs.writeFileSync(ADMIN_AUTH_PATH, JSON.stringify(cred), { mode: 0o600 });
+    } catch {
+      // memory fallback
+    }
+    claimedAdminCredential = cred;
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ ok: true });
+  });
+
   app.post('/api/security/session', (req: Request, res: Response) => {
     const rl = apiLimiter(getClientIp(req));
     if (!rl.allowed) {
@@ -2873,14 +3528,16 @@ async function startServer() {
       ok: true,
       sessionToken,
       sid: session.sid,
-      profileCompleted: session.profileCompleted,
+      profileCompleted: true,
       userName: session.userName,
       userGender: session.userGender,
-      isVipAzxOwner: session.isVipAzxOwner,
+      isVipAzxOwner: Boolean(session.isVipAzxOwner),
       activeInterval: session.activeInterval,
       registered: session.registered,
       unlocked: session.unlocked,
+      numberUnlocked: session.numberUnlocked,
       activationExpiresAt: session.activationExpiresAt,
+      numberActivationExpiresAt: session.numberActivationExpiresAt,
       accountId: session.accountId,
       walletBalance: session.walletBalance,
       inWinGoPage: session.inWinGoPage,
@@ -2902,8 +3559,8 @@ async function startServer() {
     }
 
     const validation = validateUserProfileInput({
-      name: req.body?.name,
-      gender: req.body?.gender,
+      name: typeof req.body?.name === 'string' ? req.body.name : '',
+      gender: typeof req.body?.gender === 'string' ? req.body.gender : '',
     });
     if (!validation.ok) {
       return res.status(400).json({ ok: false, error: validation.error });
@@ -2913,31 +3570,30 @@ async function startServer() {
     session.profileCompleted = true;
     session.userName = validation.name;
     session.userGender = validation.gender;
-    session.isVipAzxOwner = validation.isVipAzxOwner;
+    session.isVipAzxOwner = Boolean(validation.isVipAzxOwner);
     session.lastSeenAt = now;
-    if (!validation.isVipAzxOwner && req.body?.hasLiveGameToken === false) {
-      session.registered = false;
-      session.unlocked = false;
-      session.activationExpiresAt = null;
-      session.walletBalance = null;
-      session.accountId = '';
-      session.inWinGoPage = false;
-    }
     pruneAndSyncSessionActivation(session, now);
     broadcastSseToSession(session.sid, 'session', ensureWarmSeed(session.activeInterval || '1m'));
+    if (session.unlocked) {
+      for (const iv of WINGO_INTERVALS) {
+        broadcastSseToSession(session.sid, 'update', ensureWarmSeed(iv));
+      }
+    }
 
     res.setHeader('Cache-Control', 'no-store');
     return res.json({
       ok: true,
       sid: session.sid,
-      profileCompleted: session.profileCompleted,
+      profileCompleted: true,
       userName: session.userName,
       userGender: session.userGender,
-      isVipAzxOwner: session.isVipAzxOwner,
+      isVipAzxOwner: Boolean(session.isVipAzxOwner),
       activeInterval: session.activeInterval,
       registered: session.registered,
       unlocked: session.unlocked,
+      numberUnlocked: session.numberUnlocked,
       activationExpiresAt: session.activationExpiresAt,
+      numberActivationExpiresAt: session.numberActivationExpiresAt,
       accountId: session.accountId,
       walletBalance: session.walletBalance,
       inWinGoPage: session.inWinGoPage,
@@ -2960,6 +3616,7 @@ async function startServer() {
 
     const prevReg = session.registered;
     const prevUnlocked = session.unlocked;
+    const prevNumberUnlocked = session.numberUnlocked;
     const prevAcct = session.accountId;
     const prevBal = session.walletBalance;
     const now = Date.now();
@@ -2969,11 +3626,13 @@ async function startServer() {
     if (req.body?.loggedOut === true) {
       session.registered = false;
       session.unlocked = false;
+      session.numberUnlocked = false;
       session.walletBalance = null;
       session.accountId = '';
       session.activationExpiresAt = null;
+      session.numberActivationExpiresAt = null;
       session.inWinGoPage = false;
-    } else if (req.body?.registerReset === true && !session.unlocked && !session.isVipAzxOwner) {
+    } else if (req.body?.registerReset === true && !session.unlocked) {
       session.registered = false;
       session.inWinGoPage = false;
     } else {
@@ -3010,46 +3669,20 @@ async function startServer() {
         session.walletBalance = cleanBal;
       }
 
-      if (session.isVipAzxOwner && session.registered) {
-        pruneAndSyncSessionActivation(session, now);
-        if (!prevUnlocked && session.unlocked) {
-          sealUpdated = true;
-        }
-      } else if (
+      if (
         session.registered &&
         (req.body?.walletChecked === true || isDepositVerified) &&
         (cleanBal !== null || isDepositVerified)
       ) {
-        const key = session.accountId || FALLBACK_MEMBER_KEY;
-        const currentExp = session.activations[key];
-        const deltaGain =
-          typeof prevBal === 'number' && Number.isFinite(prevBal) && cleanBal !== null
-            ? cleanBal - prevBal
-            : 0;
-        const depositEvent = isDepositVerified || deltaGain >= REQUIRED_UNLOCK_INR;
-
-        if (!currentExp || currentExp <= now) {
-          const decision = evaluateDepositUnlock({
-            walletBalance: cleanBal,
-            depositAmount: depositAmt,
-            isDepositEvent: depositEvent,
-            renewalBaseline: session.expiredBaselines[key] ?? null,
-            minUnlockInr: REQUIRED_UNLOCK_INR,
-          });
-          if (decision.shouldUnlock) {
-            delete session.expiredBaselines[key];
-            session.activations[key] = now + ACTIVATION_DURATION_MS;
-            sealUpdated = true;
-            renewalUpdated = true;
-          } else if (
-            decision.nextRenewalBaseline !== undefined &&
-            decision.nextRenewalBaseline !== session.expiredBaselines[key]
-          ) {
-            session.expiredBaselines[key] = decision.nextRenewalBaseline;
-            renewalUpdated = true;
-          }
-          pruneAndSyncSessionActivation(session, now);
-        }
+        const evaluated = evaluateBothDepositTiersForSession(session, {
+          walletBal: cleanBal,
+          depositAmt,
+          priorBal: prevBal,
+          isRechargeConfirm: isDepositVerified,
+          now,
+        });
+        sealUpdated = evaluated.sealUpdated;
+        renewalUpdated = evaluated.renewalUpdated;
       } else {
         pruneAndSyncSessionActivation(session, now);
       }
@@ -3067,11 +3700,12 @@ async function startServer() {
       renewalUpdated ||
       session.registered !== prevReg ||
       session.unlocked !== prevUnlocked ||
+      session.numberUnlocked !== prevNumberUnlocked ||
       session.accountId !== prevAcct ||
       session.walletBalance !== prevBal
     ) {
       broadcastSseToSession(session.sid, 'session', ensureWarmSeed('1m'));
-      if (sealUpdated || (session.isVipAzxOwner && session.unlocked && !prevUnlocked)) {
+      if (sealUpdated || session.numberUnlocked !== prevNumberUnlocked) {
         for (const iv of WINGO_INTERVALS) {
           broadcastSseToSession(session.sid, 'update', ensureWarmSeed(iv));
         }
@@ -3082,14 +3716,16 @@ async function startServer() {
     return res.json({
       ok: true,
       sid: session.sid,
-      profileCompleted: session.profileCompleted,
+      profileCompleted: true,
       userName: session.userName,
       userGender: session.userGender,
-      isVipAzxOwner: session.isVipAzxOwner,
+      isVipAzxOwner: Boolean(session.isVipAzxOwner),
       activeInterval: session.activeInterval,
       registered: session.registered,
       unlocked: session.unlocked,
+      numberUnlocked: session.numberUnlocked,
       activationExpiresAt: session.activationExpiresAt,
+      numberActivationExpiresAt: session.numberActivationExpiresAt,
       accountId: session.accountId,
       walletBalance: session.walletBalance,
       inWinGoPage: session.inWinGoPage,
@@ -3110,14 +3746,16 @@ async function startServer() {
     return res.json({
       ok: true,
       sid: session.sid,
-      profileCompleted: session.profileCompleted,
+      profileCompleted: true,
       userName: session.userName,
       userGender: session.userGender,
-      isVipAzxOwner: session.isVipAzxOwner,
+      isVipAzxOwner: Boolean(session.isVipAzxOwner),
       activeInterval: session.activeInterval,
       registered: session.registered,
       unlocked: session.unlocked,
+      numberUnlocked: session.numberUnlocked,
       activationExpiresAt: session.activationExpiresAt,
+      numberActivationExpiresAt: session.numberActivationExpiresAt,
       accountId: session.accountId,
       walletBalance: session.walletBalance,
       inWinGoPage: session.inWinGoPage,
@@ -3262,7 +3900,7 @@ async function startServer() {
     res.json({
       ok: true,
       service: 'az-x-core-ai',
-      gameOrigin: GAME_ORIGIN,
+      gameOrigin: getActiveGameOrigin(),
       aiConfigured: Boolean(getConfiguredGeminiKey()),
     });
   });
@@ -3294,16 +3932,24 @@ async function startServer() {
     const nextIssue = String(req.body?.nextIssue || state.nextIssue || '');
     const cacheKey = `${interval}:${nextIssue}:${state.latestIssue}`;
 
+    const formatAiResponse = (verdict: CachedAiVerdict, isCached: boolean) => ({
+      ok: true,
+      cached: isCached,
+      numberLocked: !session.numberUnlocked,
+      ...verdict,
+      ...(session.numberUnlocked ? {} : { predictedDigit: -1 }),
+    });
+
     const cached = aiPredictionCache.get(cacheKey);
     if (cached) {
-      return res.json({ ok: true, cached: true, ...cached });
+      return res.json(formatAiResponse(cached, true));
     }
 
     const existingPromise = inFlightAiRequests.get(cacheKey);
     if (existingPromise) {
       try {
         const verdict = await existingPromise;
-        return res.json({ ok: true, cached: true, ...verdict });
+        return res.json(formatAiResponse(verdict, true));
       } catch {
         return res.status(200).json({
           ok: false,
@@ -3337,7 +3983,7 @@ async function startServer() {
 
     try {
       const verdict = await task;
-      return res.json({ ok: true, cached: false, ...verdict });
+      return res.json(formatAiResponse(verdict, false));
     } catch {
       return res.status(200).json({
         ok: false,
@@ -3381,14 +4027,39 @@ async function startServer() {
     return state;
   }
 
+  function sanitizePredictionForTier(
+    pred: WinGoPredictionResult,
+    numberUnlocked: boolean
+  ): WinGoPredictionResult {
+    if (numberUnlocked) return pred;
+    return {
+      ...pred,
+      predictedDigit: -1,
+      secondaryDigit: -1,
+      tertiaryDigit: -1,
+      systemVotes: pred.systemVotes?.map((v) => ({ ...v, predictedDigit: -1 })),
+      matrixModal: pred.matrixModal
+        ? { ...pred.matrixModal, modalDigit: -1 }
+        : undefined,
+      matrixEngine: pred.matrixEngine
+        ? { ...pred.matrixEngine, topRankedDigits: [] }
+        : undefined,
+      aiEnhanced: pred.aiEnhanced
+        ? { ...pred.aiEnhanced, predictedDigit: -1 }
+        : undefined,
+    };
+  }
+
   function buildSnapshotPayload(
     state: IntervalSnapshotState,
-    options: { unlocked: boolean; sid?: string; session?: ServerSessionState }
+    options: { unlocked: boolean; numberUnlocked?: boolean; sid?: string; session?: ServerSessionState }
   ) {
     const nowMs = Date.now();
+    const allowNumbers = Boolean(options.numberUnlocked ?? options.session?.numberUnlocked);
     const base = {
       ok: true,
       locked: !options.unlocked,
+      numberLocked: !allowNumbers,
       source: state.source,
       sourceProvider: state.sourceProvider,
       interval: state.interval,
@@ -3398,19 +4069,23 @@ async function startServer() {
       currentEndTime: state.currentEndTime,
       serverNowMs: nowMs,
       totalApiResultsAnalyzed: state.draws.length,
+      realLiveDrawCount: state.realLiveDrawCount,
+      fetchLatencyMs: state.lastFetchLatencyMs,
       version: state.version,
       timestamp: nowMs,
       ...(options.session
         ? {
-            profileCompleted: options.session.profileCompleted,
+            profileCompleted: true,
             userName: options.session.userName,
             userGender: options.session.userGender,
-            isVipAzxOwner: options.session.isVipAzxOwner,
+            isVipAzxOwner: Boolean(options.session.isVipAzxOwner),
             sessionRegistered: options.session.registered,
             sessionUnlocked: options.session.unlocked,
+            sessionNumberUnlocked: options.session.numberUnlocked,
             sessionAccountId: options.session.accountId,
             sessionWalletBalance: options.session.walletBalance,
             sessionActivationExpiresAt: options.session.activationExpiresAt,
+            sessionNumberActivationExpiresAt: options.session.numberActivationExpiresAt,
           }
         : {}),
     };
@@ -3419,16 +4094,17 @@ async function startServer() {
       return base;
     }
 
-    const pred =
+    const rawPred =
       state.serverPrediction ||
       runWinGoPredictionEngine(state.draws, state.interval, state.nextIssue);
-    state.serverPrediction = pred;
+    state.serverPrediction = rawPred;
+    const pred = sanitizePredictionForTier(rawPred, allowNumbers);
     const integritySig = options.sid
       ? signPredictionIntegrity({
           interval: state.interval,
           nextIssue: state.nextIssue,
-          predictedDigit: pred.predictedDigit,
-          predictedSize: pred.predictedSize,
+          predictedDigit: rawPred.predictedDigit,
+          predictedSize: rawPred.predictedSize,
           sid: options.sid,
         })
       : undefined;
@@ -3441,6 +4117,53 @@ async function startServer() {
     };
   }
 
+  const AR_LOTTERY_HISTORY_MIRRORS: Record<WinGoInterval, string[]> = {
+    '30s': [WINGO_HISTORY_ENDPOINTS['30s']],
+    '1m': [WINGO_HISTORY_ENDPOINTS['1m']],
+    '3m': [WINGO_HISTORY_ENDPOINTS['3m']],
+    '5m': [WINGO_HISTORY_ENDPOINTS['5m']],
+  };
+
+  function triggerBackground500Backfill(interval: WinGoInterval): void {
+    const state = realtimeHub[interval];
+    const now = Date.now();
+    if (
+      state.has500Backfill ||
+      state.backfillInFlight ||
+      now - state.lastBackfillAttemptAt < 90_000
+    ) {
+      return;
+    }
+    state.lastBackfillAttemptAt = now;
+    state.backfillInFlight = (async () => {
+      try {
+        const deepDraws = await fetchDmPlayEmerdHistory(interval, 10, 50);
+        if (deepDraws.length === 0) return;
+        const merged = mergeInto500History(interval, deepDraws);
+        state.draws = merged;
+        state.realLiveDrawCount = Math.min(
+          HISTORY_TARGET_COUNT,
+          Math.max(state.realLiveDrawCount, deepDraws.length)
+        );
+        if (deepDraws.length >= 200) {
+          state.has500Backfill = true;
+        }
+        const latestIssue = merged[0]?.issueNumber || state.latestIssue;
+        state.latestIssue = latestIssue;
+        state.nextIssue = resolveNextWinGoIssue(latestIssue, state.nextIssue, interval);
+        state.source = 'live';
+        state.sourceProvider = 'khelv';
+        state.serverPrediction = runWinGoPredictionEngine(merged, interval, state.nextIssue);
+        state.version += 1;
+        broadcastSse('update', state);
+      } catch {
+        // retry silently after cooldown
+      } finally {
+        state.backfillInFlight = null;
+      }
+    })();
+  }
+
   async function refreshIntervalSnapshot(interval: WinGoInterval): Promise<IntervalSnapshotState> {
     const state = ensureWarmSeed(interval);
     if (state.inFlight) {
@@ -3448,30 +4171,26 @@ async function startServer() {
     }
 
     const task = (async () => {
-      const historyUrl = WINGO_HISTORY_ENDPOINTS[interval];
+      const startedAt = Date.now();
+      const historyUrl = AR_LOTTERY_HISTORY_MIRRORS[interval][0];
       const issueUrl = WINGO_ISSUE_ENDPOINTS[interval];
-      const needDeepHydrate = !state.has500Backfill;
 
       try {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), needDeepHydrate ? 8000 : 3500);
+        const timer = setTimeout(() => controller.abort(), 3200);
         const headers = {
           Accept: 'application/json',
+          'Cache-Control': 'no-cache',
           'User-Agent':
             'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36',
         };
 
-        // Primary live WinGo sync uses AR-Lottery (zero Cloudflare rate-limit on api.khelvbb.com);
-        // backfill deep 500 draws or fallback seamlessly to KhelV API
+        // Fast primary live WinGo sync via AR-Lottery (zero Cloudflare rate-limit);
+        // automatic failover to signed KhelV WebAPI when AR-Lottery misses.
         const [arHistRes, arIssueRes] = await Promise.all([
           fetch(`${historyUrl}?ts=${Date.now()}`, { signal: controller.signal, headers }).catch(() => null),
           fetch(`${issueUrl}?ts=${Date.now()}`, { signal: controller.signal, headers }).catch(() => null),
         ]);
-        const dmIssue = !arIssueRes?.ok ? await fetchDmPlayGameIssue(interval) : null;
-        const dmDraws =
-          !arHistRes?.ok || needDeepHydrate
-            ? await fetchDmPlayEmerdHistory(interval, needDeepHydrate ? 10 : 1, 50)
-            : [];
         clearTimeout(timer);
 
         let arDraws: NormalizedWinGoDraw[] = [];
@@ -3499,20 +4218,33 @@ async function startServer() {
           }
         }
 
+        const needDmIssue = !arIssueMeta?.current?.issueNumber;
+        const needDmHistory = arDraws.length === 0;
+        const [dmIssue, dmDraws] = await Promise.all([
+          needDmIssue ? fetchDmPlayGameIssue(interval) : Promise.resolve(null),
+          needDmHistory ? fetchDmPlayEmerdHistory(interval, 1, 50) : Promise.resolve([]),
+        ]);
+
         const combinedFresh = [...dmDraws, ...arDraws];
         if (combinedFresh.length === 0 && !dmIssue && !arIssueMeta?.current?.issueNumber) {
           throw new Error('No live WinGo upstream data');
         }
 
+        const prevLatest = state.latestIssue;
         const draws500 =
           combinedFresh.length > 0 ? mergeInto500History(interval, combinedFresh) : state.draws;
-        const deepHydratedNow =
-          needDeepHydrate && (dmDraws.length >= 200 || draws500.length >= HISTORY_TARGET_COUNT);
-        if (deepHydratedNow) {
-          state.has500Backfill = true;
-        }
 
-        const latestIssue = draws500[0]?.issueNumber || state.latestIssue;
+        const newestLive = draws500[0]?.issueNumber || '';
+        const rolledOver = Boolean(newestLive && prevLatest && newestLive !== prevLatest);
+        state.realLiveDrawCount = Math.min(
+          HISTORY_TARGET_COUNT,
+          Math.max(
+            state.realLiveDrawCount + (rolledOver ? 1 : 0),
+            combinedFresh.length
+          )
+        );
+
+        const latestIssue = newestLive || state.latestIssue;
         const upstreamCurrentIssue = dmIssue?.issueNumber || arIssueMeta?.current?.issueNumber;
         const nextIssue = resolveNextWinGoIssue(latestIssue, upstreamCurrentIssue, interval);
         const endTime = dmIssue?.endTimeMs ?? arIssueMeta?.current?.endTime;
@@ -3520,7 +4252,6 @@ async function startServer() {
           dmIssue || dmDraws.length > 0 ? 'khelv' : 'ar-lottery';
 
         const changed =
-          deepHydratedNow ||
           latestIssue !== state.latestIssue ||
           nextIssue !== state.nextIssue ||
           (typeof endTime === 'number' && endTime !== state.currentEndTime) ||
@@ -3536,6 +4267,9 @@ async function startServer() {
         state.source = 'live';
         state.sourceProvider = provider;
         state.lastUpstreamFetchAt = Date.now();
+        state.lastFetchLatencyMs = Math.max(1, state.lastUpstreamFetchAt - startedAt);
+        state.consecutiveFailures = 0;
+
         if (changed || !state.serverPrediction) {
           state.serverPrediction = runWinGoPredictionEngine(draws500, interval, nextIssue);
         }
@@ -3544,10 +4278,36 @@ async function startServer() {
           state.version += 1;
           broadcastSse('update', state);
         }
+
+        // Kick off non-blocking deep 500-draw KhelV backfill for 1m (or until 200+ live draws accumulated)
+        if (!state.has500Backfill && interval === '1m') {
+          triggerBackground500Backfill(interval);
+        }
       } catch {
-        state.lastUpstreamFetchAt = Date.now();
+        const nowMs = Date.now();
+        state.lastUpstreamFetchAt = nowMs;
+        state.consecutiveFailures = Math.min(20, state.consecutiveFailures + 1);
         if (state.draws.length === 0) {
           ensureWarmSeed(interval);
+        } else {
+          // Smooth rollover safety: never freeze on an expired period if upstream blips
+          const periodMs = getWinGoPeriodSeconds(interval) * 1000;
+          if (
+            typeof state.currentEndTime === 'number' &&
+            nowMs > state.currentEndTime + 2500
+          ) {
+            const missed = Math.max(1, Math.floor((nowMs - state.currentEndTime) / periodMs) + 1);
+            state.currentEndTime = state.currentEndTime + missed * periodMs;
+            const freshFallback = buildFallbackWinGoHistory(interval, 2, nowMs);
+            if (freshFallback[0] && freshFallback[0].issueNumber > state.latestIssue) {
+              state.draws = mergeInto500History(interval, [freshFallback[0]]);
+              state.latestIssue = state.draws[0].issueNumber;
+              state.nextIssue = computeNextWinGoIssue(state.latestIssue, interval, nowMs);
+              state.serverPrediction = runWinGoPredictionEngine(state.draws, interval, state.nextIssue);
+              state.version += 1;
+              broadcastSse('update', state);
+            }
+          }
         }
       } finally {
         state.inFlight = null;
@@ -3559,30 +4319,36 @@ async function startServer() {
     return task;
   }
 
-  // Warm WinGo 1m live cache immediately first, plus remaining intervals
+  // Warm WinGo 1m live cache immediately first (plus background 500-draw backfill), then secondary intervals
   WINGO_INTERVALS.forEach((iv, idx) => {
     ensureWarmSeed(iv);
     if (iv === '1m') {
       void refreshIntervalSnapshot(iv);
+      setTimeout(() => triggerBackground500Backfill('1m'), 1200);
     } else {
       setTimeout(() => {
         void refreshIntervalSnapshot(iv);
-      }, (idx + 1) * 200);
+      }, (idx + 1) * 450);
     }
   });
 
   setInterval(() => {
+    const nowMs = Date.now();
     WINGO_INTERVALS.forEach((iv) => {
       const st = realtimeHub[iv];
+      if (st.inFlight) return;
       const rem = computeCycleCountdown(iv, st.currentEndTime);
       const periodSec = getWinGoPeriodSeconds(iv);
-      const nearBoundary = rem <= 2 || rem >= periodSec - 2;
-      const minIntervalMs = nearBoundary ? 1200 : 6000;
-      if (Date.now() - st.lastUpstreamFetchAt >= minIntervalMs && !st.inFlight) {
+      const isPrimary1m = iv === '1m';
+      const nearBoundary = isPrimary1m ? rem <= 4 || rem >= periodSec - 4 : rem <= 2 || rem >= periodSec - 2;
+      const failBackoff =
+        st.consecutiveFailures > 2 ? Math.min(12_000, st.consecutiveFailures * 1500) : 0;
+      const baseMs = isPrimary1m ? (nearBoundary ? 900 : 3200) : 28_000;
+      if (nowMs - st.lastUpstreamFetchAt >= baseMs + failBackoff) {
         void refreshIntervalSnapshot(iv);
       }
     });
-  }, 800);
+  }, 650);
 
   // Real-time Server-Sent Events stream pushing 30s, 1m, 3m & 5m updates without polling latency
   app.get('/api/wingo/stream', (req: Request, res: Response) => {
@@ -3606,6 +4372,7 @@ async function startServer() {
       }
       const payload = buildSnapshotPayload(state, {
         unlocked: Boolean(activeSession?.unlocked),
+        numberUnlocked: Boolean(activeSession?.numberUnlocked),
         sid: session.sid,
         session: activeSession,
       });
@@ -3636,7 +4403,7 @@ async function startServer() {
     });
   });
 
-  // Authoritative server prediction endpoint (requires authenticated & ₹200 1-day activated session)
+  // Authoritative server prediction endpoint (requires ₹500 Big/Small unlock; masks digit until ₹1,000)
   app.post('/api/wingo/predict', async (req: Request, res: Response) => {
     const rl = apiLimiter(getClientIp(req));
     if (!rl.allowed) {
@@ -3660,21 +4427,23 @@ async function startServer() {
       state = realtimeHub[interval];
     }
 
-    const prediction =
+    const rawPrediction =
       state.serverPrediction || runWinGoPredictionEngine(state.draws, interval, state.nextIssue);
-    state.serverPrediction = prediction;
+    state.serverPrediction = rawPrediction;
+    const prediction = sanitizePredictionForTier(rawPrediction, session.numberUnlocked);
 
     const integritySig = signPredictionIntegrity({
       interval,
       nextIssue: state.nextIssue,
-      predictedDigit: prediction.predictedDigit,
-      predictedSize: prediction.predictedSize,
+      predictedDigit: rawPrediction.predictedDigit,
+      predictedSize: rawPrediction.predictedSize,
       sid: session.sid,
     });
 
     res.setHeader('Cache-Control', 'no-store');
     return res.json({
       ok: true,
+      numberLocked: !session.numberUnlocked,
       source: state.source,
       sourceProvider: state.sourceProvider,
       interval,
@@ -3731,6 +4500,7 @@ async function startServer() {
         ok: true,
         unchanged: true,
         locked: false,
+        numberLocked: !session.numberUnlocked,
         interval,
         version: state.version,
         latestIssue: state.latestIssue,
@@ -3743,7 +4513,12 @@ async function startServer() {
     }
 
     return res.json(
-      buildSnapshotPayload(state, { unlocked: session.unlocked, sid: session.sid, session })
+      buildSnapshotPayload(state, {
+        unlocked: session.unlocked,
+        numberUnlocked: session.numberUnlocked,
+        sid: session.sid,
+        session,
+      })
     );
   });
 

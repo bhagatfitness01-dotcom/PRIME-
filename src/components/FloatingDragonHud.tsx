@@ -2,13 +2,11 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
 import {
   CreditCard,
-  Crown,
   Flame,
   Lock,
   LogIn,
   RefreshCw,
   ShieldCheck,
-  Sparkles,
   UserPlus,
   Wallet,
   Zap,
@@ -16,14 +14,17 @@ import {
 import { DragonFrameSvg } from './DragonFrameSvg';
 import { SignalWaveVisualizer } from './SignalWaveVisualizer';
 import {
-  MIN_LIVE_WALLET_UNLOCK,
+  MIN_BIG_SMALL_UNLOCK,
+  MIN_NUMBER_UNLOCK,
   computeRemainingDeposit,
   formatCountdownMmSs,
   formatDisplayPeriod,
   formatWalletInr,
   hasFundedLiveWallet,
+  hasFundedNumberWallet,
   type HudStage,
 } from '../utils/hudState';
+import { BRAND_LOGO_URL, DEFAULT_UI_CONFIG, type AppUiConfig } from '../utils/adminConfig';
 import { getWinGoBallImage, preloadWinGoBallImages } from '../utils/wingoAssets';
 import {
   getWinGoPeriodSeconds,
@@ -43,17 +44,18 @@ interface FloatingDragonHudProps {
   walletBalance: number | null;
   walletCheckStatus: 'idle' | 'checking' | 'verified' | 'empty';
   hasGeneratedPrediction: boolean;
+  numberUnlocked: boolean;
   signalPulseKey?: number;
   winStreak?: number;
   winStreakTotalWins?: number;
   winStreakLastOutcome?: 'WIN' | 'LOSS' | null;
   accountId?: string;
-  activationTimerText?: string;
   vipNoDeposit?: boolean;
   stealthHidden?: boolean;
+  uiConfig?: AppUiConfig;
   panelContainerRef: React.RefObject<HTMLDivElement | null>;
-  onActionLogin?: () => void;
   onActionRegister: () => void;
+  onActionLogin?: () => void;
   onActionDeposit: () => void;
   onActionWinGo?: () => void;
   onCheckWallet: () => void;
@@ -73,14 +75,15 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
   walletBalance,
   walletCheckStatus,
   hasGeneratedPrediction,
+  numberUnlocked,
   signalPulseKey = 0,
   winStreak = 0,
-  activationTimerText = '00:00:00',
   vipNoDeposit = false,
   stealthHidden = false,
+  uiConfig = DEFAULT_UI_CONFIG,
   panelContainerRef,
-  onActionLogin,
   onActionRegister,
+  onActionLogin,
   onActionDeposit,
   onCheckWallet,
   onActionRefreshPrediction,
@@ -89,7 +92,13 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
   const [isClosed, setIsClosed] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const [ballImgError, setBallImgError] = useState(false);
+  const [logoImgError, setLogoImgError] = useState(false);
   const prevStageRef = useRef<HudStage>(stage);
+
+  useEffect(() => {
+    setBallImgError(false);
+  }, [prediction?.predictedDigit, signalPulseKey]);
 
   useEffect(() => {
     preloadWinGoBallImages();
@@ -117,7 +126,7 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
       // Top-docked compact registration panel on mobile so phone/password/register inputs stay uncovered below
       return {
         x: Math.max(8, Math.round((window.innerWidth - hudTotalW) / 2)),
-        y: 8,
+        y: 6,
       };
     }
     const panelH = 420;
@@ -214,10 +223,13 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
   }, []);
 
   const [orbPos, setOrbPos] = useState<{ x: number; y: number }>(() => {
-    if (typeof window === 'undefined') return { x: 24, y: 24 };
+    if (typeof window === 'undefined') return { x: 24, y: 96 };
+    if (window.innerWidth >= 768) {
+      return { x: 28, y: 96 };
+    }
     return {
-      x: Math.max(12, window.innerWidth - 96),
-      y: Math.max(12, window.innerHeight - 106),
+      x: 14,
+      y: Math.max(12, window.innerHeight - 112),
     };
   });
   const [isOrbDragging, setIsOrbDragging] = useState(false);
@@ -320,19 +332,31 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
             // ignore
           }
         }}
-        className={`fixed left-0 top-0 z-40 flex h-20 w-20 touch-none select-none will-change-transform flex-col items-center justify-center rounded-2xl border-2 border-sky-300/90 bg-[radial-gradient(circle_at_35%_25%,#e0f2fe_0%,#38bdf8_26%,#1d4ed8_66%,#040b24_100%)] text-white shadow-[0_0_28px_rgba(56,189,248,0.75)] ${
-          isOrbDragging ? 'cursor-grabbing scale-[1.03]' : 'cursor-grab'
+        className={`azx-split-ring fixed left-0 top-0 z-40 flex h-[78px] w-[78px] touch-none select-none will-change-transform items-center justify-center rounded-full p-[3px] text-white ${
+          isOrbDragging ? 'cursor-grabbing scale-[1.05]' : 'cursor-grab'
         }`}
       >
         <span
-          className={`pointer-events-none flex flex-col items-center ${
+          className={`pointer-events-none relative flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-[#05070e] ${
             isOrbDragging ? '' : 'fab-float'
           }`}
         >
-          <ShieldCheck className="h-6 w-6 text-amber-200 drop-shadow-[0_0_8px_rgba(255,255,255,0.9)]" />
-          <span className="font-display mt-1 text-[9px] font-bold tracking-widest text-sky-100">
-            𝐀𝐙 𝐗
-          </span>
+          {uiConfig.showDrawerLogo && !logoImgError ? (
+            <img
+              src={BRAND_LOGO_URL}
+              alt="AZ X CORE AI"
+              draggable={false}
+              onError={() => setLogoImgError(true)}
+              className="h-full w-full rounded-full object-cover"
+            />
+          ) : (
+            <span className="flex flex-col items-center">
+              <ShieldCheck className="h-6 w-6 text-amber-200 drop-shadow-[0_0_8px_rgba(255,255,255,0.9)]" />
+              <span className="font-display mt-0.5 text-[9px] font-bold tracking-widest text-sky-100">
+                AZ X
+              </span>
+            </span>
+          )}
         </span>
       </button>
     );
@@ -349,12 +373,14 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
 
   const formattedWallet = formatWalletInr(walletBalance);
   const walletFunded = hasFundedLiveWallet(walletBalance);
-  const remainingDeposit = computeRemainingDeposit(walletBalance);
+  const numberWalletFunded = numberUnlocked || hasFundedNumberWallet(walletBalance);
+  const remainingDeposit500 = computeRemainingDeposit(walletBalance, MIN_BIG_SMALL_UNLOCK);
+  const remainingDeposit1000 = computeRemainingDeposit(walletBalance, MIN_NUMBER_UNLOCK);
   const walletProgressPct =
     walletBalance !== null && Number.isFinite(walletBalance)
       ? walletFunded
         ? 100
-        : Math.max(4, Math.min(99, Math.round((walletBalance / MIN_LIVE_WALLET_UNLOCK) * 100)))
+        : Math.max(4, Math.min(99, Math.round((walletBalance / MIN_BIG_SMALL_UNLOCK) * 100)))
       : 0;
 
   const totalCycleSeconds = getWinGoPeriodSeconds(interval);
@@ -368,7 +394,7 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
     hasGeneratedPrediction && prediction ? prediction.signalStrength : 0;
   const gaugeDashOffset =
     gaugeCircumference * (1 - Math.min(1, Math.max(0, signalStrengthValue / 100)));
-  const gaugeStrokeColor = '#38bdf8';
+  const gaugeStrokeColor = 'var(--theme-left, #38bdf8)';
   const hotStreak = winStreak > 3;
 
   return (
@@ -381,25 +407,33 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
         className="fixed left-0 top-0 z-30 flex items-center select-none"
       >
       <div
-        className={`flex items-center transition-transform duration-200 ${isDragging ? 'scale-[1.01]' : ''}`}
+        style={{
+          transform: `scale(${isDragging ? uiConfig.hudScale * 1.01 : uiConfig.hudScale})`,
+          transformOrigin: 'top left',
+        }}
+        className={`flex items-center transition-transform duration-200 ${
+          uiConfig.drawerSide === 'left' ? 'flex-row-reverse' : 'flex-row'
+        }`}
       >
-        {/* LEFT/MAIN ROYAL SAPPHIRE CHAMFERED GLASS PANEL */}
+        {/* MAIN CHAMFERED GLASS PANEL */}
         <div className="relative">
-          <DragonFrameSvg />
+          {uiConfig.showDragonFrame && <DragonFrameSvg />}
 
           <div className="dragon-chamfer-outer dragon-border-glow dragon-metal-bezel p-[2.5px]">
             <section
               aria-label="AZ X CORE AI control panel"
-              className="dragon-chamfer-inner dragon-glass-panel relative w-[262px] overflow-hidden p-2.5 text-white sm:w-[304px] sm:p-3"
+              className="dragon-chamfer-inner dragon-glass-panel relative w-[262px] overflow-hidden p-2 text-white sm:w-[304px] sm:p-3"
             >
-              {/* Brushed Platinum Chassis Corner Micro-Rivets */}
-              <span aria-hidden="true" className="pointer-events-none absolute left-3 top-2.5 h-1.5 w-1.5 rounded-full border border-sky-200/75 bg-[#061436] shadow-[inset_0_1px_1px_rgba(255,255,255,0.45)]" />
-              <span aria-hidden="true" className="pointer-events-none absolute right-3 top-2.5 h-1.5 w-1.5 rounded-full border border-sky-200/75 bg-[#061436] shadow-[inset_0_1px_1px_rgba(255,255,255,0.45)]" />
-              <span aria-hidden="true" className="pointer-events-none absolute bottom-2.5 left-3 h-1.5 w-1.5 rounded-full border border-sky-200/75 bg-[#061436] shadow-[inset_0_1px_1px_rgba(255,255,255,0.45)]" />
-              <span aria-hidden="true" className="pointer-events-none absolute bottom-2.5 right-3 h-1.5 w-1.5 rounded-full border border-sky-200/75 bg-[#061436] shadow-[inset_0_1px_1px_rgba(255,255,255,0.45)]" />
+              {/* Brushed Chassis Corner Micro-Rivets */}
+              <span aria-hidden="true" className="azx-border-left-strong azx-surface-deep pointer-events-none absolute left-3 top-2.5 h-1.5 w-1.5 rounded-full border shadow-[inset_0_1px_1px_rgba(255,255,255,0.45)]" />
+              <span aria-hidden="true" className="azx-border-left-strong azx-surface-deep pointer-events-none absolute right-3 top-2.5 h-1.5 w-1.5 rounded-full border shadow-[inset_0_1px_1px_rgba(255,255,255,0.45)]" />
+              <span aria-hidden="true" className="azx-border-left-strong azx-surface-deep pointer-events-none absolute bottom-2.5 left-3 h-1.5 w-1.5 rounded-full border shadow-[inset_0_1px_1px_rgba(255,255,255,0.45)]" />
+              <span aria-hidden="true" className="azx-border-left-strong azx-surface-deep pointer-events-none absolute bottom-2.5 right-3 h-1.5 w-1.5 rounded-full border shadow-[inset_0_1px_1px_rgba(255,255,255,0.45)]" />
 
-              {/* Subtle Ice-Cyan Scanline */}
-              <div className="scan-sweep-line pointer-events-none absolute left-0 right-0 top-0 z-10 h-0.5 bg-gradient-to-r from-transparent via-sky-300 to-transparent" />
+              {/* Subtle Scanline */}
+              {uiConfig.showScanline && (
+                <div className="scan-sweep-line azx-scanline pointer-events-none absolute left-0 right-0 top-0 z-10 h-0.5" />
+              )}
 
               {/* Top Drag Handle & Brand Header */}
               <div
@@ -407,21 +441,46 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
                 onPointerMove={handleDragMove}
                 onPointerUp={handleDragEnd}
                 onPointerCancel={handleDragEnd}
-                className="flex touch-none cursor-grab items-center justify-center pb-2 active:cursor-grabbing"
+                className="flex touch-none cursor-grab items-center justify-center pb-1.5 sm:pb-2 active:cursor-grabbing"
               >
-                <div className="dragon-chamfer-sm dragon-brand-plate flex w-full items-center justify-between border border-sky-300/60 px-3 py-1.5">
-                  <span aria-hidden="true" className="h-1.5 w-1.5 rotate-45 border border-amber-200/85 bg-sky-400/90" />
-                  <span className="font-display truncate text-[10.5px] font-bold tracking-[0.14em] text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]">
-                    𝐀𝐙 𝐗 𝐂𝐎𝐑𝐄 𝐀𝐈
+                <div className="dragon-chamfer-sm dragon-brand-plate flex w-full items-center justify-between border border-white/25 px-2.5 py-1 sm:px-3 sm:py-1.5">
+                  <span
+                    aria-hidden="true"
+                    className="h-2 w-2 rotate-45 border"
+                    style={{
+                      borderColor: 'var(--theme-left-soft)',
+                      backgroundColor: 'var(--theme-left)',
+                      boxShadow: '0 0 8px var(--theme-left-glow)',
+                    }}
+                  />
+                  <span
+                    data-testid="hud-brand-title"
+                    className="font-display azx-text-gradient truncate text-[10.5px] font-bold tracking-[0.14em] drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]"
+                  >
+                    {uiConfig.brandTitle}
                   </span>
-                  <span aria-hidden="true" className="h-1.5 w-1.5 rotate-45 border border-amber-200/85 bg-sky-400/90" />
+                  <span
+                    aria-hidden="true"
+                    className="h-2 w-2 rotate-45 border"
+                    style={{
+                      borderColor: 'var(--theme-gold-soft)',
+                      backgroundColor: 'var(--theme-right)',
+                      boxShadow: '0 0 8px var(--theme-right-glow)',
+                    }}
+                  />
                 </div>
               </div>
 
               {/* Period Bar + Live Cycle Countdown Progress Track */}
-              <div className="dragon-chamfer-sm dragon-glass-card relative mb-2 overflow-hidden border border-sky-400/45 px-2.5 pt-1.5 pb-2 text-center">
-                <div className="laser-ray-sweep pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-sky-200/20 to-transparent" />
-                <div className="flex items-center justify-between text-[9px] font-semibold tracking-wider text-sky-200/90">
+              <div className="dragon-chamfer-sm dragon-glass-card azx-border-left relative mb-1.5 overflow-hidden border px-2 pt-1 pb-1.5 text-center sm:mb-2 sm:px-2.5 sm:pt-1.5 sm:pb-2">
+                <div
+                  className="laser-ray-sweep pointer-events-none absolute inset-y-0 left-0 w-1/2"
+                  style={{
+                    background:
+                      'linear-gradient(90deg, transparent, color-mix(in srgb, var(--theme-left-soft) 22%, transparent), transparent)',
+                  }}
+                />
+                <div className="azx-text-left flex items-center justify-between text-[9px] font-semibold tracking-wider opacity-95">
                   <span data-testid="hud-api-source-label">
                     {sourceProvider === 'khelv'
                       ? `KHELV ${interval.toUpperCase()} API`
@@ -437,26 +496,24 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
                   </span>
                   <span
                     data-testid="hud-countdown-timer"
-                    className="font-mono-tabular text-amber-200"
+                    className="font-mono-tabular azx-text-accent"
                   >
                     {formatCountdownMmSs(countdown)}
                   </span>
                 </div>
                 <strong
                   data-testid="hud-period-display"
-                  className="font-mono-tabular mt-0.5 block text-[15px] font-extrabold tracking-wider text-white drop-shadow-[0_0_12px_rgba(56,189,248,0.75)]"
+                  className="font-mono-tabular azx-glow-text mt-0.5 block text-[14px] font-extrabold tracking-wider text-white sm:text-[15px]"
                 >
                   {displayPeriod}
                 </strong>
                 <div
-                  className="mt-1.5 h-[2.5px] w-full overflow-hidden rounded-full bg-slate-950/90"
+                  className="azx-surface-deep mt-1 h-[2.5px] w-full overflow-hidden rounded-full sm:mt-1.5"
                   aria-hidden="true"
                 >
                   <div
                     className={`h-full transition-[width] duration-700 ease-linear ${
-                      countdown <= 5
-                        ? 'bg-gradient-to-r from-amber-300 to-sky-400'
-                        : 'bg-gradient-to-r from-blue-600 via-sky-400 to-amber-200'
+                      countdown <= 5 ? 'azx-progress-urgent' : 'azx-progress-fill'
                     }`}
                     style={{ width: `${cycleProgressPct}%` }}
                   />
@@ -466,7 +523,7 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
               {/* Compact Status Strip when minimized */}
               {isMinimized && (
                 <div className="flex items-center justify-between gap-2 pt-0.5">
-                  <span className="font-display text-[9px] font-bold tracking-wider text-sky-200/90">
+                  <span className="font-display azx-text-left text-[9px] font-bold tracking-wider">
                     {stage === 'register'
                       ? 'REGISTER'
                       : stage === 'add_balance'
@@ -478,40 +535,49 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
 
               {/* Collapsible Stage Body */}
               {!isMinimized && (
-                <div className="dragon-chamfer-sm dragon-glass-card relative flex flex-col items-center justify-center overflow-hidden border border-sky-400/45 p-2.5">
+                <div className="dragon-chamfer-sm dragon-glass-card azx-border-left relative flex flex-col items-center justify-center overflow-hidden border p-1.5 sm:p-2.5">
                   {/* Unified Top Stage Header Bar */}
-                  <div className="mb-2 flex w-full items-center justify-between gap-1 border-b border-sky-400/25 pb-1.5 px-0.5">
-                    <span className="font-display whitespace-nowrap text-[9.5px] font-bold tracking-[0.16em] text-amber-200/95">
+                  <div className="azx-divider mb-1.5 flex w-full items-center justify-between gap-1 border-b px-0.5 pb-1 sm:mb-2 sm:pb-1.5">
+                    <span className="font-display azx-text-accent whitespace-nowrap text-[9.5px] font-bold tracking-[0.16em]">
                       {stage === 'register'
-                        ? 'MEMBER ACCESS'
+                        ? 'REGISTRATION'
                         : stage === 'add_balance'
-                          ? '₹500 DEPOSIT'
+                          ? 'DEPOSIT GATE'
                           : 'PREDICTION'}
                     </span>
 
                     <div className="flex shrink-0 items-center gap-1.5">
                       {stage === 'register' && (
-                        <span className="font-mono-tabular flex items-center gap-1 text-[8px] font-bold tracking-wider text-sky-200/95">
-                          {vipNoDeposit ? (
-                            <Crown className="h-2.5 w-2.5 text-amber-200" />
-                          ) : (
-                            <Sparkles className="h-2.5 w-2.5 text-amber-200" />
-                          )}
-                          <span>{vipNoDeposit ? 'NO DEPOSIT' : 'REGISTER'}</span>
+                        <span className="font-mono-tabular azx-text-left flex items-center gap-1 text-[8px] font-bold tracking-wider">
+                          <UserPlus className="azx-text-accent h-2.5 w-2.5" />
+                          <span>{vipNoDeposit ? 'VIP LOGIN ACCESS' : 'NEW ACCOUNT'}</span>
                         </span>
                       )}
                       {stage === 'add_balance' && (
-                        <span className="font-mono-tabular text-[8.5px] font-bold tracking-wider text-sky-200">
-                          WALLET GATE
+                        <span className="font-mono-tabular azx-text-left text-[8.5px] font-bold tracking-wider">
+                          ₹500 / ₹1,000
                         </span>
                       )}
-                      {stage === 'result' && vipNoDeposit && (
+                      {stage === 'result' && (
                         <span
-                          data-testid="activation-timer"
-                          title="VIP Permanent Access (No Deposit)"
-                          className="font-mono-tabular text-[8.5px] font-bold tracking-wider text-amber-200"
+                          data-testid="hud-tier-badge"
+                          className={`font-mono-tabular rounded border px-1.5 py-0.5 text-[7.5px] font-extrabold tracking-wider ${
+                            numberWalletFunded || vipNoDeposit
+                              ? 'azx-border-accent-strong azx-text-accent'
+                              : 'azx-border-left-strong azx-text-left'
+                          }`}
+                          style={{
+                            backgroundColor:
+                              numberWalletFunded || vipNoDeposit
+                                ? 'color-mix(in srgb, var(--theme-gold) 15%, transparent)'
+                                : 'color-mix(in srgb, var(--theme-left) 15%, transparent)',
+                          }}
                         >
-                          VIP · PERMANENT
+                          {vipNoDeposit
+                            ? 'VIP · 0–9 FULL'
+                            : numberWalletFunded
+                              ? '0–9 FULL'
+                              : 'BIG / SMALL'}
                         </span>
                       )}
                       {stage === 'result' && walletBalance !== null && (
@@ -519,7 +585,6 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
                           data-testid="hud-result-wallet"
                           className="font-mono-tabular flex items-center gap-1 text-[8.5px] font-bold text-emerald-300"
                         >
-                          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
                           <Wallet className="h-2.5 w-2.5 text-emerald-300" />
                           <span>{formattedWallet}</span>
                         </span>
@@ -530,45 +595,56 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
                   {stage === 'register' && (
                     <div
                       data-testid="hud-stage-register"
-                      className="dragon-interior-console relative flex w-full flex-col items-center overflow-hidden rounded-xl border border-sky-300/40 p-2 sm:p-3 shadow-[inset_0_0_28px_rgba(56,189,248,0.14)]"
+                      className="dragon-interior-console azx-border-left relative flex w-full flex-col items-center overflow-hidden rounded-xl border p-2 sm:p-3"
                     >
                       <div
                         aria-hidden="true"
-                        className="pointer-events-none absolute -top-10 left-1/2 h-24 w-44 -translate-x-1/2 rounded-full bg-gradient-to-b from-sky-300/20 via-blue-500/12 to-transparent blur-xl"
+                        className="pointer-events-none absolute -top-10 left-1/2 h-24 w-44 -translate-x-1/2 rounded-full blur-xl"
+                        style={{
+                          background:
+                            'linear-gradient(180deg, color-mix(in srgb, var(--theme-left) 24%, transparent), transparent)',
+                        }}
                       />
 
-                      {/* Luxury Sapphire Chamfered Crest (compact on mobile so KhelV inputs stay visible) */}
                       <div className="flex w-full items-center gap-2.5 sm:flex-col sm:gap-0">
                         <div className="relative flex h-12 w-12 shrink-0 items-center justify-center sm:h-[86px] sm:w-[86px]">
-                          <div className="reactor-spin-cw absolute -inset-1 rounded-full border border-dashed border-sky-300/80" />
-                          <div className="reactor-spin-ccw absolute inset-1 rounded-full border-2 border-transparent border-l-blue-500 border-r-amber-200" />
-                          <div className="sub-orbit-a pointer-events-none absolute inset-0 rounded-full border border-sky-300/50" />
+                          <div
+                            className="reactor-spin-cw absolute -inset-1 rounded-full border border-dashed"
+                            style={{ borderColor: 'color-mix(in srgb, var(--theme-left) 80%, transparent)' }}
+                          />
+                          <div
+                            className="reactor-spin-ccw absolute inset-1 rounded-full border-2 border-transparent"
+                            style={{
+                              borderLeftColor: 'var(--theme-left)',
+                              borderRightColor: 'var(--theme-right)',
+                            }}
+                          />
+                          <div
+                            className="sub-orbit-a pointer-events-none absolute inset-0 rounded-full border"
+                            style={{ borderColor: 'color-mix(in srgb, var(--theme-left-soft) 50%, transparent)' }}
+                          />
 
-                          <div className="relative flex h-9 w-9 flex-col items-center justify-center rounded-full border-2 border-sky-200/95 bg-[radial-gradient(circle_at_30%_25%,#e0f2fe_0%,#38bdf8_28%,#1d4ed8_72%,#03091f_100%)] shadow-[0_0_20px_rgba(56,189,248,0.72)] sm:h-16 sm:w-16 sm:shadow-[0_0_28px_rgba(56,189,248,0.72)]">
-                            {vipNoDeposit ? (
-                              <Crown className="h-3.5 w-3.5 text-amber-200 drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)] sm:h-5 sm:w-5" />
-                            ) : (
-                              <Lock className="h-3.5 w-3.5 text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)] sm:h-5 sm:w-5" />
-                            )}
-                            <span className="font-display mt-0.5 hidden text-[7px] font-bold tracking-[0.18em] text-sky-100 sm:block">
+                          <div className="azx-orb-core relative flex h-9 w-9 flex-col items-center justify-center rounded-full border-2 sm:h-16 sm:w-16">
+                            <Lock className="h-3.5 w-3.5 text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)] sm:h-5 sm:w-5" />
+                            <span className="font-display azx-text-left mt-0.5 hidden text-[7px] font-bold tracking-[0.18em] sm:block">
                               {vipNoDeposit ? 'VIP' : 'LOCKED'}
                             </span>
                           </div>
                         </div>
 
-                        <div className="min-w-0 flex-1 text-left sm:mt-3 sm:w-full sm:rounded-xl sm:border sm:border-sky-300/25 sm:bg-gradient-to-b sm:from-[#0b1d44]/95 sm:to-[#040b20]/98 sm:px-3 sm:py-2.5 sm:text-center sm:shadow-[inset_0_1px_0_rgba(186,230,253,0.2)]">
-                          <p className="font-display truncate bg-gradient-to-r from-white via-sky-200 to-amber-200 bg-clip-text text-[11px] font-bold tracking-[0.12em] text-transparent sm:text-[12px] sm:tracking-[0.14em]">
-                            {vipNoDeposit ? 'VIP LOGIN ACCESS' : 'REGISTER ACCOUNT'}
+                        <div className="sm:azx-surface-well min-w-0 flex-1 text-left sm:mt-3 sm:w-full sm:rounded-xl sm:border sm:px-3 sm:py-2.5 sm:text-center">
+                          <p className="font-display azx-text-gradient truncate text-[11px] font-bold tracking-[0.12em] sm:text-[12px] sm:tracking-[0.14em]">
+                            {vipNoDeposit ? 'VIP OWNER PORTAL' : 'REGISTER ACCOUNT'}
                           </p>
-                          <p className="mt-0.5 text-[9px] leading-snug text-sky-100/80 sm:mt-1 sm:text-[9.5px]">
+                          <p className="azx-text-left mt-0.5 text-[9px] leading-snug opacity-85 sm:mt-1 sm:text-[9.5px]">
                             {vipNoDeposit
-                              ? 'Login or register on KhelV — no ₹500 deposit required.'
-                              : 'Register on KhelV to open the ₹500 deposit panel.'}
+                              ? 'Owner VIP verified. Log in or register on KhelV for full 0–9 predictions.'
+                              : 'Register on KhelV to automatically open the deposit panel.'}
                           </p>
                         </div>
                       </div>
 
-                      {vipNoDeposit ? (
+                      {vipNoDeposit && onActionLogin ? (
                         <div className="mt-2 grid w-full grid-cols-2 gap-1.5 sm:mt-2.5">
                           <button
                             type="button"
@@ -577,9 +653,9 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
                               if (typeof window !== 'undefined' && window.innerWidth < 768) {
                                 setIsMinimized(true);
                               }
-                              onActionLogin?.();
+                              onActionLogin();
                             }}
-                            className="dragon-btn-tactile flex items-center justify-center gap-1 rounded-lg border border-amber-200/90 bg-gradient-to-r from-[#1d4ed8] via-[#0284c7] to-[#38bdf8] px-2 py-2 text-[10px] font-extrabold tracking-wider whitespace-nowrap text-white shadow-[0_6px_22px_rgba(56,189,248,0.35)] transition hover:brightness-110 active:scale-95 sm:py-2.5 sm:text-[10.5px]"
+                            className="azx-btn-accent flex items-center justify-center gap-1 rounded-lg border px-2 py-2 text-[10px] font-extrabold tracking-wider whitespace-nowrap text-slate-950 transition hover:brightness-110 active:scale-95 sm:py-2.5"
                           >
                             <LogIn className="h-3.5 w-3.5 shrink-0" />
                             <span>LOGIN</span>
@@ -593,7 +669,7 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
                               }
                               onActionRegister();
                             }}
-                            className="dragon-btn-tactile flex items-center justify-center gap-1 rounded-lg border border-sky-200/70 bg-[#081536]/95 px-2 py-2 text-[10px] font-bold tracking-wider whitespace-nowrap text-sky-100 transition hover:border-sky-300 hover:text-white active:scale-95 sm:py-2.5 sm:text-[10.5px]"
+                            className="azx-btn-left flex items-center justify-center gap-1 rounded-lg border px-2 py-2 text-[10px] font-extrabold tracking-wider whitespace-nowrap text-white transition hover:brightness-110 active:scale-95 sm:py-2.5"
                           >
                             <UserPlus className="h-3.5 w-3.5 shrink-0" />
                             <span>REGISTER</span>
@@ -609,7 +685,7 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
                             }
                             onActionRegister();
                           }}
-                          className="dragon-btn-tactile mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-sky-200/90 bg-gradient-to-r from-[#1d4ed8] via-[#0284c7] to-[#38bdf8] px-3 py-2 text-[10.5px] font-extrabold tracking-[0.12em] whitespace-nowrap text-white shadow-[0_6px_22px_rgba(56,189,248,0.35)] transition hover:brightness-110 active:scale-95 sm:mt-2.5 sm:py-2.5 sm:text-[11px]"
+                          className="azx-btn-primary mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-[10.5px] font-extrabold tracking-[0.12em] whitespace-nowrap text-white transition hover:brightness-110 active:scale-95 sm:mt-2.5 sm:py-2.5 sm:text-[11px]"
                         >
                           <UserPlus className="h-3.5 w-3.5 shrink-0" />
                           <span>REGISTER NOW</span>
@@ -621,59 +697,72 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
                   {stage === 'add_balance' && (
                     <div
                       data-testid="hud-stage-deposit"
-                      className="dragon-interior-console relative flex w-full flex-col items-center overflow-hidden rounded-xl border border-sky-300/40 p-3 shadow-[inset_0_0_28px_rgba(56,189,248,0.14)]"
+                      className="dragon-interior-console azx-border-left relative flex w-full flex-col items-center overflow-hidden rounded-xl border p-2.5 sm:p-3"
                     >
                       <div
                         aria-hidden="true"
-                        className="pointer-events-none absolute -top-10 left-1/2 h-24 w-44 -translate-x-1/2 rounded-full bg-gradient-to-b from-sky-300/20 via-amber-300/12 to-transparent blur-xl"
+                        className="pointer-events-none absolute -top-10 left-1/2 h-24 w-44 -translate-x-1/2 rounded-full blur-xl"
+                        style={{
+                          background:
+                            'linear-gradient(180deg, color-mix(in srgb, var(--theme-left) 24%, transparent), color-mix(in srgb, var(--theme-right) 14%, transparent), transparent)',
+                        }}
                       />
 
-                      {/* Luxury ₹500 Sapphire & Gold Vault Emblem */}
+                      {/* Themed Vault Emblem */}
                       <button
                         type="button"
                         onClick={onCheckWallet}
-                        className="relative flex h-[86px] w-[86px] items-center justify-center rounded-full transition hover:scale-105 active:scale-95"
-                        aria-label="Verify 500 rupee deposit"
+                        className="relative flex h-[76px] w-[76px] items-center justify-center rounded-full transition hover:scale-105 active:scale-95 sm:h-[84px] sm:w-[84px]"
+                        aria-label="Verify deposit balance"
                       >
-                        <div className="reactor-spin-cw absolute -inset-1 rounded-full border border-dashed border-amber-200/85" />
-                        <div className="reactor-spin-ccw absolute inset-1 rounded-full border-2 border-transparent border-l-sky-400 border-r-amber-200" />
-                        <div className="sub-orbit-c pointer-events-none absolute -inset-0.5 rounded-full border border-sky-400/55" />
+                        <div
+                          className="reactor-spin-cw absolute -inset-1 rounded-full border border-dashed"
+                          style={{ borderColor: 'color-mix(in srgb, var(--theme-gold) 85%, transparent)' }}
+                        />
+                        <div
+                          className="reactor-spin-ccw absolute inset-1 rounded-full border-2 border-transparent"
+                          style={{
+                            borderLeftColor: 'var(--theme-left)',
+                            borderRightColor: 'var(--theme-right)',
+                          }}
+                        />
+                        <div
+                          className="sub-orbit-c pointer-events-none absolute -inset-0.5 rounded-full border"
+                          style={{ borderColor: 'color-mix(in srgb, var(--theme-left) 55%, transparent)' }}
+                        />
 
-                        <div className="relative flex h-16 w-16 flex-col items-center justify-center rounded-full border-2 border-amber-200 bg-[radial-gradient(circle_at_30%_25%,#fef3c7_0%,#38bdf8_30%,#1e40af_74%,#03091f_100%)] px-1.5 shadow-[0_0_28px_rgba(56,189,248,0.68)]">
-                          <span className="font-mono-tabular text-[13px] font-extrabold tracking-tight text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)]">
+                        <div className="azx-orb-vault relative flex h-14 w-14 flex-col items-center justify-center rounded-full border-2 px-1.5 sm:h-16 sm:w-16">
+                          <span className="font-mono-tabular text-[12.5px] font-extrabold tracking-tight text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)]">
                             ₹500
                           </span>
-                          <span className="font-display text-[7px] font-bold tracking-[0.14em] text-amber-100">
+                          <span className="font-display azx-text-accent text-[7px] font-bold tracking-[0.14em]">
                             {walletCheckStatus === 'checking' ? 'SYNCING' : 'VERIFY'}
                           </span>
                         </div>
                       </button>
 
-                      {/* Premium Deposit Meter Console */}
-                      <div className="mt-2.5 w-full rounded-xl border border-sky-300/30 bg-gradient-to-b from-[#0b1d44]/95 to-[#040b20]/98 p-2.5 shadow-[inset_0_1px_0_rgba(186,230,253,0.2)]">
-                        <div className="flex items-center justify-between text-[8.5px] font-bold tracking-[0.14em] text-sky-200/90">
-                          <span className="flex items-center gap-1">
-                            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-sky-300" />
-                            <span>DEPOSITED</span>
-                          </span>
-                          <span className="font-mono-tabular text-amber-200">
-                            TARGET ₹500.00
+                      {/* Deposit Meter Console */}
+                      <div className="azx-surface-well mt-2.5 w-full rounded-xl border p-2.5">
+                        <div className="azx-text-left flex items-center justify-between text-[8.5px] font-bold tracking-[0.14em] opacity-95">
+                          <span>DEPOSITED</span>
+                          <span className="font-mono-tabular azx-text-accent">
+                            UNLOCK ₹500
                           </span>
                         </div>
 
                         <div
                           data-testid="hud-wallet-balance"
-                          className="font-mono-tabular mt-1 text-center text-[22px] font-extrabold tracking-wide text-white drop-shadow-[0_0_14px_rgba(56,189,248,0.55)]"
+                          className="font-mono-tabular azx-glow-text mt-0.5 text-center text-[21px] font-extrabold tracking-wide text-white"
                         >
                           {formattedWallet}
                         </div>
 
-                        <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full border border-sky-400/25 bg-[#03091d]">
+                        <div className="azx-border-left azx-surface-deep mt-1.5 h-2 w-full overflow-hidden rounded-full border">
                           <div
                             className={`h-full transition-[width] duration-300 ${
                               walletFunded
-                                ? 'bg-gradient-to-r from-sky-300 via-emerald-400 to-emerald-300'
-                                : 'bg-gradient-to-r from-blue-600 via-sky-400 to-amber-200'
+                                ? 'bg-gradient-to-r from-emerald-400 to-emerald-300'
+                                : 'azx-progress-fill'
                             }`}
                             style={{ width: `${walletProgressPct}%` }}
                           />
@@ -682,16 +771,37 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
                         <div
                           data-testid="hud-wallet-remaining"
                           className={`mt-1.5 text-center text-[9px] font-semibold ${
-                            walletFunded
-                              ? 'text-emerald-300'
-                              : 'text-sky-100/85'
+                            walletFunded ? 'text-emerald-300' : 'azx-text-left opacity-90'
                           }`}
                         >
                           {walletCheckStatus === 'checking'
-                            ? 'Checking ₹500 deposit status…'
+                            ? 'Checking live deposit balance…'
                             : walletFunded
                               ? '₹500 Verified · Opening Predictions…'
-                              : `Deposit ₹${remainingDeposit.toLocaleString('en-IN')} to open predictions`}
+                              : `Deposit ₹${remainingDeposit500.toLocaleString('en-IN')} to unlock Big / Small`}
+                        </div>
+
+                        {/* Two-Tier Unlock Milestones */}
+                        <div
+                          data-testid="deposit-tier-milestones"
+                          className="mt-2 grid grid-cols-2 gap-1.5"
+                        >
+                          <div className="azx-border-left azx-surface-deep rounded-lg border px-2 py-1 text-center">
+                            <div className="font-mono-tabular azx-text-left text-[9px] font-extrabold">
+                              ₹500
+                            </div>
+                            <div className="text-[7.5px] font-bold tracking-wider text-white/90">
+                              BIG / SMALL
+                            </div>
+                          </div>
+                          <div className="azx-border-accent azx-surface-deep rounded-lg border px-2 py-1 text-center">
+                            <div className="font-mono-tabular azx-text-accent text-[9px] font-extrabold">
+                              ₹1,000
+                            </div>
+                            <div className="azx-text-accent text-[7.5px] font-bold tracking-wider opacity-90">
+                              NUMBERS 0–9
+                            </div>
+                          </div>
                         </div>
 
                         <div className="mt-2.5 grid grid-cols-2 gap-1.5">
@@ -699,16 +809,16 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
                             type="button"
                             data-testid="hud-open-deposit-btn"
                             onClick={onActionDeposit}
-                            className="dragon-btn-tactile flex items-center justify-center gap-1 rounded-lg border border-sky-200/90 bg-gradient-to-r from-[#1d4ed8] via-[#0284c7] to-[#38bdf8] px-2 py-2 text-[9.5px] font-extrabold tracking-wide whitespace-nowrap text-white shadow-[0_4px_14px_rgba(56,189,248,0.3)] transition hover:brightness-110 active:scale-95"
+                            className="azx-btn-primary flex items-center justify-center gap-1 rounded-lg border px-2 py-2 text-[9.5px] font-extrabold tracking-wide whitespace-nowrap text-white transition hover:brightness-110 active:scale-95"
                           >
                             <CreditCard className="h-3 w-3 shrink-0" />
-                            <span>Deposit ₹500</span>
+                            <span>Deposit Now</span>
                           </button>
                           <button
                             type="button"
                             data-testid="hud-check-wallet-btn"
                             onClick={onCheckWallet}
-                            className="dragon-btn-tactile flex items-center justify-center gap-1 rounded-lg border border-amber-200/60 bg-[#081536]/95 px-2 py-2 text-[9.5px] font-bold whitespace-nowrap text-sky-100 transition hover:border-sky-300 hover:text-white active:scale-95"
+                            className="dragon-btn-tactile azx-btn-secondary flex items-center justify-center gap-1 rounded-lg border px-2 py-2 text-[9.5px] font-bold whitespace-nowrap transition active:scale-95"
                           >
                             <RefreshCw className={`h-3 w-3 shrink-0 ${walletCheckStatus === 'checking' ? 'animate-spin' : ''}`} />
                             <span>{walletCheckStatus === 'checking' ? 'Checking…' : 'Verify Now'}</span>
@@ -724,9 +834,12 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
                       <div className="flex w-full items-center justify-between gap-1.5">
                         <span
                           data-testid="hud-wingo-1m-badge"
-                          className="font-mono-tabular flex items-center gap-1 rounded-md border border-sky-400/35 bg-[#05102b]/90 px-2 py-1 text-[9px] font-bold tracking-wider text-sky-200"
+                          className="font-mono-tabular azx-border-left azx-surface-deep azx-text-left flex items-center gap-1 rounded-md border px-2 py-1 text-[9px] font-bold tracking-wider"
                         >
-                          <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
+                          <span
+                            className="h-1.5 w-1.5 rounded-full"
+                            style={{ backgroundColor: 'var(--theme-left)' }}
+                          />
                           <span>WINGO 1 MIN</span>
                         </span>
                         <div
@@ -735,20 +848,29 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
                           data-hot-streak={hotStreak ? 'true' : 'false'}
                           className={`font-mono-tabular flex items-center gap-1 rounded-md border px-2 py-1 text-[9px] font-extrabold tracking-wider transition-all ${
                             hotStreak
-                              ? 'win-streak-glow border-amber-300/95 bg-gradient-to-r from-amber-500/30 via-sky-500/25 to-amber-400/30 text-amber-100'
-                              : 'border-sky-400/35 bg-[#05102b]/90 text-sky-200/95'
+                              ? 'win-streak-glow azx-border-accent-strong azx-text-accent'
+                              : 'azx-border-left azx-surface-deep azx-text-left'
                           }`}
+                          style={
+                            hotStreak
+                              ? {
+                                  background:
+                                    'linear-gradient(90deg, color-mix(in srgb, var(--theme-gold) 28%, transparent), color-mix(in srgb, var(--theme-left) 24%, transparent), color-mix(in srgb, var(--theme-right) 28%, transparent))',
+                                }
+                              : undefined
+                          }
                         >
                           <Flame
                             className={`h-3 w-3 shrink-0 ${
-                              hotStreak
-                                ? 'text-amber-300 drop-shadow-[0_0_6px_rgba(251,191,36,0.95)]'
-                                : 'text-sky-300'
+                              hotStreak ? 'azx-text-accent-strong' : 'azx-text-left-strong'
                             }`}
                           />
                           <span>STREAK · {winStreak}</span>
                           {hotStreak && (
-                            <span className="rounded bg-amber-300/25 px-1 text-[7.5px] font-black text-amber-200">
+                            <span
+                              className="azx-text-accent rounded px-1 text-[7.5px] font-black"
+                              style={{ backgroundColor: 'color-mix(in srgb, var(--theme-gold) 25%, transparent)' }}
+                            >
                               HOT
                             </span>
                           )}
@@ -778,9 +900,21 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
                               >
                                 <div className="flex items-center justify-between gap-2.5">
                                   <div className="relative flex h-[84px] w-[84px] shrink-0 items-center justify-center">
-                                    <div className="reactor-spin-cw pointer-events-none absolute -inset-0.5 rounded-full border-[1.5px] border-dashed border-sky-400/75" />
-                                    <div className="reactor-spin-ccw pointer-events-none absolute inset-1.5 rounded-full border-[1.5px] border-transparent border-l-blue-500 border-r-amber-200" />
-                                    <div className="sub-orbit-a pointer-events-none absolute inset-0 rounded-full border border-sky-300/45" />
+                                    <div
+                                      className="reactor-spin-cw pointer-events-none absolute -inset-0.5 rounded-full border-[1.5px] border-dashed"
+                                      style={{ borderColor: 'color-mix(in srgb, var(--theme-left) 75%, transparent)' }}
+                                    />
+                                    <div
+                                      className="reactor-spin-ccw pointer-events-none absolute inset-1.5 rounded-full border-[1.5px] border-transparent"
+                                      style={{
+                                        borderLeftColor: 'var(--theme-left)',
+                                        borderRightColor: 'var(--theme-right)',
+                                      }}
+                                    />
+                                    <div
+                                      className="sub-orbit-a pointer-events-none absolute inset-0 rounded-full border"
+                                      style={{ borderColor: 'color-mix(in srgb, var(--theme-left-soft) 45%, transparent)' }}
+                                    />
 
                                     <svg
                                       viewBox="0 0 72 72"
@@ -792,7 +926,7 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
                                         cy="36"
                                         r={gaugeRadius}
                                         fill="none"
-                                        stroke="rgba(56, 189, 248, 0.16)"
+                                        style={{ stroke: 'var(--theme-left)', strokeOpacity: 0.18 }}
                                         strokeWidth="2.5"
                                       />
                                       <circle
@@ -812,32 +946,57 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
                                     {signalPulseKey > 0 && (
                                       <span
                                         aria-hidden="true"
-                                        className="signal-orb-halo pointer-events-none absolute inset-1 rounded-full border-2 border-sky-300/80"
+                                        className="signal-orb-halo azx-border-left-strong pointer-events-none absolute inset-1 rounded-full border-2"
                                       />
                                     )}
 
-                                    <div
-                                      data-testid="predicted-digit"
-                                      data-digit={String(prediction.predictedDigit)}
-                                      aria-label={`Predicted digit ${prediction.predictedDigit}`}
-                                      className="orb-breath relative flex h-[60px] w-[60px] items-center justify-center rounded-full border-2 border-sky-200/90 bg-[#030b24]/95 p-0.5 shadow-[0_0_26px_rgba(56,189,248,0.68)]"
-                                    >
-                                      <motion.img
-                                        key={`ball-${prediction.predictedDigit}-${signalPulseKey}`}
-                                        src={getWinGoBallImage(prediction.predictedDigit)}
-                                        alt={`WinGo ball ${prediction.predictedDigit}`}
-                                        decoding="async"
-                                        initial={{ scale: 0.65, opacity: 0, rotate: -14 }}
-                                        animate={{ scale: 1, opacity: 1, rotate: 0 }}
-                                        transition={{ type: 'spring', stiffness: 320, damping: 20 }}
-                                        className="h-full w-full rounded-full object-contain drop-shadow-[0_3px_10px_rgba(0,0,0,0.85)]"
-                                      />
-                                      <span className="sr-only">{prediction.predictedDigit}</span>
-                                    </div>
+                                    {numberWalletFunded && prediction.predictedDigit >= 0 ? (
+                                      <div
+                                        data-testid="predicted-digit"
+                                        data-digit={String(prediction.predictedDigit)}
+                                        aria-label={`Predicted digit ${prediction.predictedDigit}`}
+                                        className="orb-breath azx-border-left-strong azx-surface-deep relative flex h-[60px] w-[60px] items-center justify-center rounded-full border-2 p-0.5"
+                                        style={{ boxShadow: '0 0 26px var(--theme-left-glow)' }}
+                                      >
+                                        {ballImgError ? (
+                                          <span className="font-display azx-text-accent text-2xl font-black drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)]">
+                                            {prediction.predictedDigit}
+                                          </span>
+                                        ) : (
+                                          <motion.img
+                                            key={`ball-${prediction.predictedDigit}-${signalPulseKey}`}
+                                            src={getWinGoBallImage(prediction.predictedDigit)}
+                                            alt={`WinGo ball ${prediction.predictedDigit}`}
+                                            referrerPolicy="no-referrer"
+                                            decoding="async"
+                                            onError={() => setBallImgError(true)}
+                                            initial={{ scale: 0.65, opacity: 0, rotate: -14 }}
+                                            animate={{ scale: 1, opacity: 1, rotate: 0 }}
+                                            transition={{ type: 'spring', stiffness: 320, damping: 20 }}
+                                            className="h-full w-full rounded-full object-contain drop-shadow-[0_3px_10px_rgba(0,0,0,0.85)]"
+                                          />
+                                        )}
+                                        <span className="sr-only">{prediction.predictedDigit}</span>
+                                      </div>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        data-testid="locked-number-orb"
+                                        onClick={onActionDeposit}
+                                        title="Deposit ₹1,000 to unlock exact 0–9 number predictions"
+                                        aria-label="Number locked. Deposit 1000 rupees to unlock 0 to 9 predictions"
+                                        className="orb-breath azx-orb-vault azx-text-accent relative flex h-[60px] w-[60px] flex-col items-center justify-center rounded-full border-2 transition hover:scale-105 active:scale-95"
+                                      >
+                                        <Lock className="azx-text-accent h-4 w-4 drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]" />
+                                        <span className="font-mono-tabular mt-0.5 text-[8.5px] font-extrabold tracking-tight text-white">
+                                          ₹1,000
+                                        </span>
+                                      </button>
+                                    )}
                                   </div>
 
                                   <div className="flex min-w-0 flex-1 flex-col items-end text-right">
-                                    <span className="text-[9.5px] font-bold tracking-[0.14em] text-amber-200/95">
+                                    <span className="azx-text-accent text-[9.5px] font-bold tracking-[0.14em]">
                                       LIVE PREDICTION
                                     </span>
 
@@ -847,49 +1006,72 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
                                       initial={{ opacity: 0, x: 10 }}
                                       animate={{ opacity: 1, x: 0 }}
                                       transition={{ duration: 0.28, delay: 0.05 }}
-                                      className="font-display text-[26px] font-bold leading-tight tracking-wider text-white drop-shadow-[0_0_14px_rgba(56,189,248,0.75)]"
+                                      className="font-display azx-glow-text text-[26px] font-bold leading-tight tracking-wider text-white"
                                     >
                                       {prediction.predictedSize}
                                     </motion.div>
 
                                     <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] font-bold">
-                                      <span className="font-mono-tabular text-sky-200">
+                                      <span className="font-mono-tabular azx-text-left">
                                         {prediction.signalStrength}% SIGNAL
                                       </span>
-                                      <span className="text-sky-300/45" aria-hidden="true">·</span>
-                                      <span className="font-mono-tabular text-amber-200/95">
+                                      <span className="opacity-45" aria-hidden="true">·</span>
+                                      <span className="font-mono-tabular azx-text-accent">
                                         1M
                                       </span>
                                     </div>
+
+                                    {uiConfig.showAltDigit &&
+                                      numberWalletFunded &&
+                                      prediction.predictedDigit >= 0 &&
+                                      prediction.secondaryDigit >= 0 && (
+                                        <div
+                                          data-testid="hud-backup-digits"
+                                          className="font-mono-tabular azx-text-left mt-0.5 flex items-center gap-1 text-[8px] font-bold"
+                                        >
+                                          <span className="opacity-75">ALT</span>
+                                          <span className="text-white">{prediction.secondaryDigit}</span>
+                                        </div>
+                                      )}
                                   </div>
                                 </div>
 
-                                <div className="font-mono-tabular flex items-center justify-between border-t border-sky-400/20 pt-1.5 text-[8.5px] font-medium text-sky-200/85">
-                                  <span className={liveSource === 'live' ? 'text-emerald-300' : ''}>
-                                    {sourceProvider === 'khelv'
-                                      ? 'KHELV 1M SYNC'
-                                      : sourceProvider === 'jaiclub'
-                                        ? 'JAICLUB 1M SYNC'
-                                        : sourceProvider === 'dmplay'
-                                          ? 'DMPLAY 1M SYNC'
-                                          : liveSource === 'live'
-                                            ? 'LIVE 1M SYNC'
-                                            : '1M SYNC'}
-                                  </span>
-                                  <span className="text-sky-300/45" aria-hidden="true">·</span>
-                                  <span>ACTIVE SIGNAL</span>
-                                </div>
-
-                                {prediction.matrixModal && (
+                                {!numberWalletFunded ? (
                                   <div
-                                    data-testid="hud-matrix-modal-row"
-                                    className="font-mono-tabular flex items-center justify-between gap-1.5 rounded-md border border-sky-400/25 bg-[#030b20]/85 px-2 py-1 text-[8px] font-bold tracking-wider text-sky-200"
+                                    data-testid="number-tier-lock-bar"
+                                    className="azx-border-accent azx-surface-deep flex items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-[8.5px]"
                                   >
-                                    <span className="min-w-0 truncate text-amber-200/95">
-                                      {prediction.matrixModal.regimeLabel}
+                                    <span className="azx-text-accent flex min-w-0 items-center gap-1 truncate font-bold tracking-wide">
+                                      <Lock className="azx-text-accent-strong h-3 w-3 shrink-0" />
+                                      <span className="truncate">
+                                        0–9 LOCKED · NEED ₹{remainingDeposit1000.toLocaleString('en-IN')}
+                                      </span>
                                     </span>
-                                    <span className="shrink-0 whitespace-nowrap text-sky-300">
-                                      {prediction.systemAgreementCount ?? 6}/{prediction.totalSystems ?? 6} SYS · {prediction.matrixModal.convergencePct}%
+                                    <button
+                                      type="button"
+                                      data-testid="unlock-numbers-btn"
+                                      onClick={onActionDeposit}
+                                      className="azx-btn-accent shrink-0 rounded border px-2 py-0.5 text-[8px] font-extrabold tracking-wider whitespace-nowrap text-slate-950 transition hover:brightness-110 active:scale-95"
+                                    >
+                                      Unlock 0–9
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <div className="font-mono-tabular azx-divider azx-text-left flex items-center justify-between border-t pt-1.5 text-[8.5px] font-medium">
+                                    <span className={liveSource === 'live' ? 'text-emerald-300' : ''}>
+                                      {sourceProvider === 'khelv'
+                                        ? 'KHELV 1M SYNC'
+                                        : sourceProvider === 'jaiclub'
+                                          ? 'JAICLUB 1M SYNC'
+                                          : sourceProvider === 'dmplay'
+                                            ? 'DMPLAY 1M SYNC'
+                                            : liveSource === 'live'
+                                              ? 'LIVE 1M SYNC'
+                                              : '1M SYNC'}
+                                    </span>
+                                    <span className="opacity-45" aria-hidden="true">·</span>
+                                    <span className="azx-text-accent">
+                                      {vipNoDeposit ? 'VIP · PERMANENT' : 'FULL 0–9 ACTIVE'}
                                     </span>
                                   </div>
                                 )}
@@ -905,9 +1087,21 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
                               >
                                 <div className="flex items-center justify-between gap-2.5">
                                   <div className="relative flex h-[84px] w-[84px] shrink-0 items-center justify-center">
-                                    <div className="reactor-spin-cw pointer-events-none absolute -inset-0.5 rounded-full border-[1.5px] border-dashed border-sky-400/75" />
-                                    <div className="reactor-spin-ccw pointer-events-none absolute inset-1.5 rounded-full border-[1.5px] border-transparent border-l-blue-500 border-r-amber-200" />
-                                    <div className="sub-orbit-a pointer-events-none absolute inset-0 rounded-full border border-sky-300/45" />
+                                    <div
+                                      className="reactor-spin-cw pointer-events-none absolute -inset-0.5 rounded-full border-[1.5px] border-dashed"
+                                      style={{ borderColor: 'color-mix(in srgb, var(--theme-left) 75%, transparent)' }}
+                                    />
+                                    <div
+                                      className="reactor-spin-ccw pointer-events-none absolute inset-1.5 rounded-full border-[1.5px] border-transparent"
+                                      style={{
+                                        borderLeftColor: 'var(--theme-left)',
+                                        borderRightColor: 'var(--theme-right)',
+                                      }}
+                                    />
+                                    <div
+                                      className="sub-orbit-a pointer-events-none absolute inset-0 rounded-full border"
+                                      style={{ borderColor: 'color-mix(in srgb, var(--theme-left-soft) 45%, transparent)' }}
+                                    />
 
                                     <svg
                                       viewBox="0 0 72 72"
@@ -919,7 +1113,7 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
                                         cy="36"
                                         r={gaugeRadius}
                                         fill="none"
-                                        stroke="rgba(56, 189, 248, 0.16)"
+                                        style={{ stroke: 'var(--theme-left)', strokeOpacity: 0.18 }}
                                         strokeWidth="2.5"
                                       />
                                     </svg>
@@ -928,7 +1122,7 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
                                       data-testid="predicted-digit"
                                       data-digit=""
                                       aria-label="No prediction generated"
-                                      className="orb-breath relative flex h-[60px] w-[60px] items-center justify-center rounded-full border-2 border-sky-200/80 bg-gradient-to-br from-[#e0f2fe] via-[#2563eb] to-[#040b24] shadow-[0_0_24px_rgba(56,189,248,0.65)]"
+                                      className="orb-breath azx-orb-core relative flex h-[60px] w-[60px] items-center justify-center rounded-full border-2"
                                     >
                                       <Zap
                                         className={`h-5 w-5 text-white drop-shadow-[0_0_10px_rgba(255,255,255,0.9)] ${
@@ -939,13 +1133,13 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
                                   </div>
 
                                   <div className="flex min-w-0 flex-1 flex-col items-end text-right">
-                                    <span className="text-[9.5px] font-bold tracking-[0.14em] text-amber-200/95">
+                                    <span className="azx-text-accent text-[9.5px] font-bold tracking-[0.14em]">
                                       {isFetching ? 'SYNCING SERVER…' : 'READY · CLICK GEN'}
                                     </span>
 
                                     <div
                                       data-testid="predicted-size"
-                                      className="font-display mt-0.5 text-[16px] font-bold leading-tight tracking-[0.1em] whitespace-nowrap text-white drop-shadow-[0_0_10px_rgba(56,189,248,0.65)]"
+                                      className="font-display azx-glow-text mt-0.5 text-[16px] font-bold leading-tight tracking-[0.1em] whitespace-nowrap text-white"
                                     >
                                       {isFetching ? 'COMPUTING' : 'TAP GEN'}
                                     </div>
@@ -955,7 +1149,7 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
                                       data-testid="inline-gen-btn"
                                       onClick={onActionRefreshPrediction}
                                       disabled={isFetching}
-                                      className="dragon-btn-tactile mt-1.5 inline-flex items-center gap-1 rounded-md border border-sky-200/85 bg-gradient-to-r from-[#1d4ed8] via-[#0284c7] to-[#38bdf8] px-2.5 py-1 text-[9.5px] font-bold tracking-wider whitespace-nowrap text-white transition hover:brightness-110 active:scale-95 disabled:opacity-60"
+                                      className="azx-btn-primary mt-1.5 inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[9.5px] font-bold tracking-wider whitespace-nowrap text-white transition hover:brightness-110 active:scale-95 disabled:opacity-60"
                                     >
                                       <Zap className="h-3 w-3 shrink-0" />
                                       <span>{isFetching ? 'GEN…' : 'CLICK GEN'}</span>
@@ -963,7 +1157,7 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
                                   </div>
                                 </div>
 
-                                <div className="font-mono-tabular flex items-center justify-between border-t border-sky-400/20 pt-1.5 text-[8.5px] font-medium text-sky-200/85">
+                                <div className="font-mono-tabular azx-divider azx-text-left flex items-center justify-between border-t pt-1.5 text-[8.5px] font-medium">
                                   <span className={liveSource === 'live' ? 'text-emerald-300' : ''}>
                                     {sourceProvider === 'khelv'
                                       ? 'KHELV 1M SYNC'
@@ -975,8 +1169,17 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
                                             ? 'LIVE 1M SYNC'
                                             : '1M SYNC'}
                                   </span>
-                                  <span className="text-sky-300/45" aria-hidden="true">·</span>
-                                  <span>PRESS GEN TO SHOW</span>
+                                  {!numberWalletFunded ? (
+                                    <button
+                                      type="button"
+                                      onClick={onActionDeposit}
+                                      className="font-mono-tabular azx-text-accent font-bold underline underline-offset-2 hover:text-white"
+                                    >
+                                      0–9 @ ₹1,000
+                                    </button>
+                                  ) : (
+                                    <span>PRESS GEN TO SHOW</span>
+                                  )}
                                 </div>
                               </motion.div>
                             )}
@@ -997,7 +1200,7 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
                         <div
                           data-testid="standby-signal-strip"
                           style={{ '--wave-speed-a': '5.0s' } as React.CSSProperties}
-                          className="dragon-glass-card relative w-full overflow-hidden rounded-xl border border-sky-400/40 bg-gradient-to-b from-[#0a1b42]/92 via-[#050f28]/95 to-[#020614]/98 px-2.5 py-2"
+                          className="dragon-glass-card azx-border-left relative w-full overflow-hidden rounded-xl border px-2.5 py-2"
                         >
                           <svg
                             viewBox="0 0 400 32"
@@ -1007,25 +1210,25 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
                           >
                             <path
                               d="M0,18 C50,8 100,28 150,18 C200,8 250,28 300,18 C350,8 375,23 400,18 L400,32 L0,32 Z"
-                              fill="rgba(37, 99, 235, 0.36)"
+                              style={{ fill: 'var(--theme-left-deep)', fillOpacity: 0.36 }}
                             />
                             <path
                               d="M0,18 C50,8 100,28 150,18 C200,8 250,28 300,18 C350,8 375,23 400,18"
                               fill="none"
-                              stroke="#38bdf8"
+                              style={{ stroke: 'var(--theme-left)' }}
                               strokeWidth="1.15"
                               strokeOpacity="0.7"
                             />
                           </svg>
                           <div className="relative z-10 mb-1 flex items-center justify-between text-[10px] font-semibold tracking-wider">
-                            <span className="flex items-center gap-1.5 text-sky-100/85">
+                            <span className="azx-text-left flex items-center gap-1.5 opacity-90">
                               <span>Live WinGo Signal</span>
-                              <span className="text-sky-300/45" aria-hidden="true">·</span>
-                              <span className="font-mono-tabular text-[9px] font-bold text-amber-200/85">
+                              <span className="opacity-45" aria-hidden="true">·</span>
+                              <span className="font-mono-tabular azx-text-accent text-[9px] font-bold">
                                 1M
                               </span>
                             </span>
-                            <span className="font-mono-tabular text-[9.5px] font-bold text-sky-300">
+                            <span className="font-mono-tabular azx-text-left-strong text-[9.5px] font-bold">
                               {isFetching ? 'SYNC' : 'STANDBY'}
                             </span>
                           </div>
@@ -1038,7 +1241,7 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
                                 <span
                                   key={idx}
                                   style={{ height: `${pct}%` }}
-                                  className="flex-1 rounded-t-full border-t border-sky-200/50 bg-gradient-to-t from-blue-950/90 via-blue-700/65 to-sky-400/60 opacity-80"
+                                  className="azx-wave-bar flex-1 rounded-t-full opacity-75"
                                 />
                               )
                             )}
@@ -1053,88 +1256,144 @@ export const FloatingDragonHud: React.FC<FloatingDragonHudProps> = ({
           </div>
         </div>
 
-        {/* DUAL SAPPHIRE PLASMA CONDUIT STICKS BRIDGE */}
-        <div className="z-10 flex h-36 w-3.5 flex-col justify-between py-4 sm:w-5" aria-hidden="true">
-          <div className="plasma-flow-strip h-3.5 w-full rounded-sm border border-sky-300 shadow-[0_0_12px_rgba(56,189,248,0.75)]" />
-          <div className="plasma-flow-strip h-3.5 w-full rounded-sm border border-sky-300 shadow-[0_0_12px_rgba(56,189,248,0.75)]" />
-        </div>
+        {/* DUAL PLASMA CONDUIT STICKS BRIDGE */}
+        {uiConfig.showPlasmaBridge ? (
+          <div className="z-10 flex h-36 w-3.5 flex-col justify-between py-4 sm:w-4.5" aria-hidden="true">
+            <div
+              className="plasma-flow-strip azx-border-left-strong h-3 w-full rounded-sm border"
+              style={{ boxShadow: '0 0 12px var(--theme-left-glow)' }}
+            />
+            <div
+              className="plasma-flow-strip azx-border-right h-3 w-full rounded-sm border"
+              style={{ boxShadow: '0 0 12px var(--theme-right-glow)' }}
+            />
+          </div>
+        ) : (
+          <div className="w-1.5" aria-hidden="true" />
+        )}
 
-        {/* RIGHT SIDE ATTACHED VERTICAL CONTROL DOCK */}
-        <div className="dragon-dock-shape dragon-glass-dock z-20 flex flex-col items-center justify-center gap-2 border-2 border-sky-300/80 px-1 py-2 sm:gap-2.5 sm:px-1.5 sm:py-2.5">
-          <button
-            type="button"
-            onClick={() => setIsMinimized((m) => !m)}
-            aria-label={isMinimized ? 'Expand panel' : 'Minimize panel'}
-            className="dragon-btn-tactile flex h-8 w-8 items-center justify-center rounded-md border border-sky-300/75 bg-gradient-to-b from-blue-700 to-[#040c24] text-sm font-bold text-white transition active:scale-90 sm:h-9 sm:w-9"
+        {/* SIDE ATTACHED VERTICAL CONTROL DRAWER */}
+        <div
+          data-testid="dragon-drawer-bezel"
+          className="dragon-dock-outer dragon-border-glow dragon-metal-bezel relative z-20 p-[2.5px]"
+        >
+          <div
+            data-testid="dragon-drawer-inner"
+            className="dragon-dock-inner dragon-glass-dock relative flex flex-col items-center justify-center gap-2 px-1.5 py-2 sm:gap-2.5 sm:px-2 sm:py-2.5"
           >
-            {isMinimized ? '+' : '−'}
-          </button>
+            {/* Dynamic Split Side Rails */}
+            <span
+              aria-hidden="true"
+              className="azx-drawer-rail-left pointer-events-none absolute bottom-3 left-[2px] top-3 w-[2px] rounded-full"
+            />
+            <span
+              aria-hidden="true"
+              className="azx-drawer-rail-right pointer-events-none absolute bottom-3 right-[2px] top-3 w-[2px] rounded-full"
+            />
 
-          {stage === 'register' && (
+            {/* Featured AZ X CORE AI Split-Ring Logo Drawer Button */}
+            {uiConfig.showDrawerLogo && !logoImgError && (
+              <button
+                type="button"
+                data-testid="drawer-logo-btn"
+                onClick={() => setIsMinimized((m) => !m)}
+                aria-label={isMinimized ? 'Expand AZ X CORE AI drawer' : 'Collapse AZ X CORE AI drawer'}
+                title={isMinimized ? 'Expand panel' : 'Minimize panel'}
+                className="azx-split-ring group relative flex h-12 w-12 items-center justify-center rounded-full p-[2px] transition duration-200 hover:scale-105 active:scale-95 sm:h-14 sm:w-14"
+              >
+                <span className="azx-surface-deep relative flex h-full w-full overflow-hidden rounded-full">
+                  <img
+                    src={BRAND_LOGO_URL}
+                    alt="AZ X CORE AI logo"
+                    draggable={false}
+                    onError={() => setLogoImgError(true)}
+                    className="h-full w-full rounded-full object-cover transition duration-300 group-hover:scale-105"
+                  />
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
-              data-testid={vipNoDeposit ? 'dock-login-btn' : 'dock-register-btn'}
-              onClick={() => {
-                if (typeof window !== 'undefined' && window.innerWidth < 768) {
-                  setIsMinimized(true);
-                }
-                if (vipNoDeposit && onActionLogin) {
+              onClick={() => setIsMinimized((m) => !m)}
+              aria-label={isMinimized ? 'Expand panel' : 'Minimize panel'}
+              className="dragon-btn-tactile azx-btn-dock-mini azx-border-left-strong flex h-7 w-9 items-center justify-center rounded-md border text-sm font-bold text-white transition hover:brightness-125 active:scale-90 sm:h-8 sm:w-10"
+            >
+              {isMinimized ? '+' : '−'}
+            </button>
+
+            {stage === 'register' && vipNoDeposit && onActionLogin && (
+              <button
+                type="button"
+                data-testid="dock-login-btn"
+                onClick={() => {
+                  if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                    setIsMinimized(true);
+                  }
                   onActionLogin();
-                } else {
+                }}
+                aria-label="Open VIP Login"
+                className="azx-btn-accent flex h-12 w-[54px] flex-col items-center justify-center gap-1 rounded-lg border px-1 text-[7.5px] font-extrabold tracking-normal whitespace-nowrap text-slate-950 transition hover:brightness-110 active:scale-95 sm:h-14 sm:w-[62px] sm:px-1.5 sm:text-[8px]"
+              >
+                <LogIn className="h-3.5 w-3.5 shrink-0" />
+                <span>LOGIN</span>
+              </button>
+            )}
+
+            {stage === 'register' && (
+              <button
+                type="button"
+                data-testid="dock-register-btn"
+                onClick={() => {
+                  if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                    setIsMinimized(true);
+                  }
                   onActionRegister();
-                }
-              }}
-              aria-label={vipNoDeposit ? 'Open VIP Login' : 'Open Registration'}
-              className="dragon-btn-tactile flex h-14 w-[48px] flex-col items-center justify-center gap-1 rounded-lg border border-sky-200 bg-gradient-to-b from-sky-400 via-blue-600 to-blue-950 px-1 text-[7.5px] font-extrabold tracking-wide whitespace-nowrap text-white shadow-[0_0_18px_rgba(56,189,248,0.7)] transition active:scale-95 sm:h-16 sm:w-[56px] sm:text-[8px]"
-            >
-              {vipNoDeposit ? (
-                <>
-                  <LogIn className="h-4 w-4 shrink-0" />
-                  <span>LOGIN</span>
-                </>
-              ) : (
-                <>
-                  <UserPlus className="h-4 w-4 shrink-0" />
-                  <span>REGISTER</span>
-                </>
-              )}
-            </button>
-          )}
+                }}
+                aria-label="Open Registration"
+                className="azx-btn-dock flex h-13 w-[54px] flex-col items-center justify-center gap-1 rounded-lg border px-1 text-[7.5px] font-extrabold tracking-normal whitespace-nowrap text-white transition hover:brightness-110 active:scale-95 sm:h-14 sm:w-[62px] sm:px-1.5 sm:text-[8px]"
+              >
+                <UserPlus className="h-3.5 w-3.5 shrink-0" />
+                <span>REGISTER</span>
+              </button>
+            )}
 
-          {stage === 'add_balance' && (
+            {stage === 'add_balance' && (
+              <button
+                type="button"
+                data-testid="dock-deposit-btn"
+                onClick={onActionDeposit}
+                aria-label="Open Deposit"
+                className="azx-btn-dock flex h-13 w-[54px] flex-col items-center justify-center gap-1 rounded-lg border px-1 text-[7.5px] font-extrabold leading-tight tracking-normal whitespace-nowrap text-white transition hover:brightness-110 active:scale-95 sm:h-14 sm:w-[62px] sm:px-1.5 sm:text-[8px]"
+              >
+                <CreditCard className="azx-text-accent h-3.5 w-3.5 shrink-0" />
+                <span>DEPOSIT</span>
+              </button>
+            )}
+
+            {stage === 'result' && (
+              <button
+                type="button"
+                data-testid="dock-gen-btn"
+                onClick={onActionRefreshPrediction}
+                disabled={isFetching}
+                aria-label="Generate live prediction"
+                className="azx-btn-dock flex h-13 w-[54px] flex-col items-center justify-center gap-1 rounded-lg border px-1 text-[8.5px] font-extrabold tracking-wider whitespace-nowrap text-white transition hover:brightness-110 active:scale-95 disabled:opacity-60 sm:h-14 sm:w-[62px] sm:text-[9px]"
+              >
+                <Zap className={`azx-text-accent h-4 w-4 shrink-0 ${isFetching ? 'animate-spin' : ''}`} />
+                <span>GEN</span>
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={onActionDeposit}
-              aria-label="Open KhelV Deposit"
-              className="dragon-btn-tactile flex h-14 w-[48px] flex-col items-center justify-center gap-1 rounded-lg border border-amber-200 bg-gradient-to-b from-sky-400 via-blue-600 to-blue-950 px-1 text-[7.5px] font-extrabold leading-tight tracking-wide whitespace-nowrap text-white shadow-[0_0_18px_rgba(56,189,248,0.75)] transition active:scale-95 sm:h-16 sm:w-[56px] sm:text-[8px]"
+              onClick={() => setIsClosed(true)}
+              aria-label="Close panel"
+              className="dragon-btn-tactile azx-btn-dock-mini azx-border-right flex h-7 w-9 items-center justify-center rounded-md border text-sm font-bold text-white transition hover:brightness-125 active:scale-90 sm:h-8 sm:w-10"
             >
-              <CreditCard className="h-4 w-4 shrink-0" />
-              <span>DEPOSIT</span>
+              ×
             </button>
-          )}
-
-          {stage === 'result' && (
-            <button
-              type="button"
-              data-testid="dock-gen-btn"
-              onClick={onActionRefreshPrediction}
-              disabled={isFetching}
-              aria-label="Generate live prediction"
-              className="dragon-btn-tactile flex h-14 w-[48px] flex-col items-center justify-center gap-1 rounded-lg border border-sky-200 bg-gradient-to-b from-sky-400 via-blue-600 to-blue-950 px-1 text-[8.5px] font-extrabold tracking-wider whitespace-nowrap text-white shadow-[0_0_18px_rgba(56,189,248,0.75)] transition active:scale-95 disabled:opacity-60 sm:h-16 sm:w-[56px] sm:text-[9px]"
-            >
-              <Zap className={`h-4 w-4 shrink-0 ${isFetching ? 'animate-spin' : ''}`} />
-              <span>GEN</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setIsClosed(true)}
-            aria-label="Close panel"
-            className="dragon-btn-tactile flex h-8 w-8 items-center justify-center rounded-md border border-sky-300/75 bg-gradient-to-b from-blue-700 to-[#040c24] text-sm font-bold text-white transition active:scale-90 sm:h-9 sm:w-9"
-          >
-            ×
-          </button>
+          </div>
         </div>
       </div>
     </div>

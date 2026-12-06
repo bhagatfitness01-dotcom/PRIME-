@@ -10,6 +10,8 @@ interface RegisterDetectedPayload {
 
 interface GameBackgroundFrameProps {
   iframeRef: React.RefObject<HTMLIFrameElement | null>;
+  srcUrl?: string;
+  reloadKey?: number;
   vipAllowLogin?: boolean;
   onFrameLoad?: () => void;
   onRegisterDetected: (payload?: RegisterDetectedPayload) => void;
@@ -25,6 +27,8 @@ interface GameBackgroundFrameProps {
 
 export const GameBackgroundFrame: React.FC<GameBackgroundFrameProps> = ({
   iframeRef,
+  srcUrl = GAME_REGISTER_URL,
+  reloadKey = 0,
   vipAllowLogin = false,
   onFrameLoad,
   onRegisterDetected,
@@ -75,21 +79,6 @@ export const GameBackgroundFrame: React.FC<GameBackgroundFrameProps> = ({
     onDepositAccount,
     onWithdrawalAccount,
   ]);
-
-  const syncVipModeToIframe = (allowLogin: boolean) => {
-    try {
-      iframeRef.current?.contentWindow?.postMessage(
-        { type: 'PRIME_VIP_MODE', allowLogin },
-        window.location.origin
-      );
-    } catch {
-      // ignore cross-frame init race
-    }
-  };
-
-  useEffect(() => {
-    syncVipModeToIframe(vipAllowLogin);
-  }, [vipAllowLogin]);
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
@@ -178,17 +167,35 @@ export const GameBackgroundFrame: React.FC<GameBackgroundFrameProps> = ({
     return () => {
       window.removeEventListener('message', handleMessage);
     };
-  }, []);
+  }, [iframeRef]);
+
+  useEffect(() => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    try {
+      win.postMessage({ type: 'PRIME_VIP_MODE', allowLogin: Boolean(vipAllowLogin) }, window.location.origin);
+    } catch {
+      // ignore cross-origin post errors during frame transition
+    }
+  }, [iframeRef, vipAllowLogin]);
 
   return (
     <iframe
+      key={`${reloadKey}:${srcUrl}`}
       ref={iframeRef}
       id="siteBackground"
-      title="KhelV Game Portal"
-      src={GAME_REGISTER_URL}
+      title="Game Portal"
+      src={srcUrl}
       referrerPolicy="no-referrer"
       onLoad={() => {
-        syncVipModeToIframe(vipAllowLogin);
+        try {
+          iframeRef.current?.contentWindow?.postMessage(
+            { type: 'PRIME_VIP_MODE', allowLogin: Boolean(vipAllowLogin) },
+            window.location.origin
+          );
+        } catch {
+          // ignore
+        }
         callbacksRef.current.onFrameLoad?.();
       }}
       className="fixed inset-0 z-0 h-[100dvh] w-screen border-0 bg-[#020614]"

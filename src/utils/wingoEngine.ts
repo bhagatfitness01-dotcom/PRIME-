@@ -1,3 +1,29 @@
+import {
+  computeBayesianPosteriorVote,
+  computeChiSquarePressureVote,
+  computeLast500Analysis,
+  computeMatrixEngineData,
+  computeSpectralCycleVote,
+  computeWaveletMomentumVote,
+  detectAdvancedRoadPattern,
+  type AdvancedRoadPattern,
+  type Last500Analysis,
+  type MatrixEngineData,
+  type RankedDigitEntry,
+} from './wingoMatrixAnalytics';
+
+export type {
+  AdvancedRoadPattern,
+  BeadRoadCell,
+  ColorTransitionRow,
+  DigitStat500,
+  Last500Analysis,
+  MatrixEngineData,
+  RankedDigitEntry,
+  RoadPatternCode,
+  WindowRatioSummary,
+} from './wingoMatrixAnalytics';
+
 export type WinGoInterval = '30s' | '1m' | '3m' | '5m';
 export const WINGO_INTERVALS: readonly WinGoInterval[] = ['30s', '1m', '3m', '5m'];
 
@@ -73,7 +99,10 @@ export type PatternFamily =
   | 'MeanReversion'
   | 'VioletHarmonic'
   | 'PeriodBitmask'
-  | 'MomentumWavelet';
+  | 'MomentumWavelet'
+  | 'DragonAlternation'
+  | 'ParityCrossMatrix'
+  | 'BayesianDrift';
 
 export interface PatternSpec {
   id: string;
@@ -130,6 +159,7 @@ export interface PredictionSystemVote {
   predictedSize: WinGoSize;
   predictedDigit: number;
   confidence: number;
+  weight?: number;
 }
 
 export interface WinGoPredictionResult {
@@ -163,12 +193,16 @@ export interface WinGoPredictionResult {
   bigProbabilityPct: number;
   smallProbabilityPct: number;
   secondaryDigit: number;
+  tertiaryDigit?: number;
   familyAgreementCount: number;
   totalFamilies: number;
   systemVotes?: PredictionSystemVote[];
   systemAgreementCount?: number;
   totalSystems?: number;
   matrixModal?: MatrixModalMetrics;
+  analysis500?: Last500Analysis;
+  advancedPattern?: AdvancedRoadPattern;
+  matrixEngine?: MatrixEngineData;
   currentStreak: {
     count: number;
     size: WinGoSize;
@@ -193,14 +227,19 @@ const FAMILIES: { family: PatternFamily; prefix: string; label: string }[] = [
   { family: 'VioletHarmonic', prefix: 'VH', label: 'Violet Resonance Trigger' },
   { family: 'PeriodBitmask', prefix: 'PB', label: 'Period Hash Bitmask' },
   { family: 'MomentumWavelet', prefix: 'MW', label: 'Wavelet EMA Crossover' },
+  { family: 'DragonAlternation', prefix: 'DA', label: 'Road Cadence Decoder' },
+  { family: 'ParityCrossMatrix', prefix: 'PC', label: 'Parity Cross-Matrix' },
+  { family: 'BayesianDrift', prefix: 'BD', label: 'Bayesian Drift Kernel' },
 ];
 
-// Generate 558 unique verified Big/Small pattern specifications (9 families x 62 rules)
+export const PATTERN_FAMILY_COUNT = FAMILIES.length;
+
+// Generate 780 unique verified Big/Small pattern specifications (12 families x 65 rules)
 export function generatePatternCatalog(): PatternSpec[] {
   const catalog: PatternSpec[] = [];
   let seq = 1;
   FAMILIES.forEach((fam, familyIndex) => {
-    for (let i = 0; i < 62; i++) {
+    for (let i = 0; i < 65; i++) {
       const paramA = (i % 10) + 1;
       const paramB = Math.floor(i / 10) + 1;
       catalog.push({
@@ -244,7 +283,9 @@ interface FastSeries {
   sizes: Uint8Array;
   issueTails: Uint16Array;
   bigPrefix: Int32Array;
+  oddPrefix: Int32Array;
   streakAt: Uint8Array;
+  altAt: Uint8Array;
   // O(1) precomputed Markov transition prefix tables
   prefBB: Int32Array;
   prefSB: Int32Array;
@@ -276,7 +317,9 @@ function buildFastSeriesFromCompact(digitsInput: Uint8Array, issueTailsInput: Ui
   const sizes = new Uint8Array(len);
   const issueTails = new Uint16Array(len);
   const bigPrefix = new Int32Array(len + 1);
+  const oddPrefix = new Int32Array(len + 1);
   const streakAt = new Uint8Array(len);
+  const altAt = new Uint8Array(len);
   const prefBB = new Int32Array(len);
   const prefSB = new Int32Array(len);
   const prefBS = new Int32Array(len);
@@ -290,6 +333,7 @@ function buildFastSeriesFromCompact(digitsInput: Uint8Array, issueTailsInput: Ui
     sizes[i] = sz;
     issueTails[i] = issueTailsInput[i];
     bigPrefix[i + 1] = bigPrefix[i] + sz;
+    oddPrefix[i + 1] = oddPrefix[i] + (digit & 1);
 
     if (i > 0) {
       const prevSz = sizes[i - 1];
@@ -300,11 +344,14 @@ function buildFastSeriesFromCompact(digitsInput: Uint8Array, issueTailsInput: Ui
     }
   }
 
-  // O(N) reverse pass to compute consecutive same-size run length starting at index i
+  // O(N) reverse pass to compute consecutive same-size & alternating run lengths starting at index i
   if (len > 0) {
     streakAt[len - 1] = 1;
+    altAt[len - 1] = 1;
     for (let i = len - 2; i >= 0; i--) {
-      streakAt[i] = sizes[i] === sizes[i + 1] ? Math.min(255, streakAt[i + 1] + 1) : 1;
+      const same = sizes[i] === sizes[i + 1];
+      streakAt[i] = same ? Math.min(255, streakAt[i + 1] + 1) : 1;
+      altAt[i] = !same ? Math.min(255, altAt[i + 1] + 1) : 1;
     }
   }
 
@@ -314,7 +361,9 @@ function buildFastSeriesFromCompact(digitsInput: Uint8Array, issueTailsInput: Ui
     sizes,
     issueTails,
     bigPrefix,
+    oddPrefix,
     streakAt,
+    altAt,
     prefBB,
     prefSB,
     prefBS,
@@ -408,13 +457,60 @@ function evalFastAt(
       const tail = issueTails[idx] || targetSeed;
       return ((tail ^ (a * 3 + b)) + d0 + d3) % 10;
     }
-    default: {
+    case 8: {
       // MomentumWavelet
       const fastEma = d0 * 0.5 + d1 * 0.3 + d2 * 0.2;
       const slowSma = (d0 + d1 + d2 + d3 + d4) * 0.2;
       const emaDiff = fastEma - slowSma;
       const targetSize = emaDiff > 0.01 ? 1 : emaDiff < -0.01 ? 0 : (targetSeed + d1 + idx) & 1;
       return mapSizeIntToDigit(targetSize, Math.round(fastEma + slowSma) + a + b + (targetSeed % 5));
+    }
+    case 9: {
+      // DragonAlternation — O(1) ABAB / AABB / ABBA road cadence reader
+      const altRun = series.altAt[idx];
+      const s3 = idx + 3 < len ? sizes[idx + 3] : s2;
+      let targetSize: number;
+      if (altRun >= (b % 3) + 3) {
+        targetSize = (a & 1) === 0 ? 1 - s0 : s0;
+      } else if (s0 === s1 && s1 !== s2 && s2 === s3) {
+        // AABB double jump -> break or hold based on b
+        targetSize = (b & 1) === 0 ? 1 - s0 : s0;
+      } else if (s0 === s3 && s1 === s2 && s0 !== s1) {
+        // ABBA mirror -> echo s1 or s0
+        targetSize = (a % 3) === 0 ? s0 : s1;
+      } else {
+        targetSize = streakAt[idx] >= 2 ? 1 - s0 : s2;
+      }
+      return mapSizeIntToDigit(targetSize, d0 + d3 + altRun + a + (targetSeed % 5));
+    }
+    case 10: {
+      // ParityCrossMatrix — O(1) Odd/Even × Big/Small cross-quadrant pressure
+      const win = Math.min(len - idx, 8 + b * 3);
+      const oddCnt = series.oddPrefix[idx + win] - series.oddPrefix[idx];
+      const bigCnt = bigPrefix[idx + win] - bigPrefix[idx];
+      const oddRatio = oddCnt / Math.max(1, win);
+      const bigRatio = bigCnt / Math.max(1, win);
+      const parityNow = d0 & 1;
+      const crossSignal = (0.5 - bigRatio) + (parityNow === 1 ? oddRatio - 0.5 : 0.5 - oddRatio) * 0.6;
+      const targetSize =
+        crossSignal > 0.015 ? 1 : crossSignal < -0.015 ? 0 : (d0 + d2 + targetSeed) & 1;
+      return mapSizeIntToDigit(targetSize, oddCnt + bigCnt + a + (targetSeed % 5));
+    }
+    default: {
+      // BayesianDrift — O(1) dual-window Beta-Binomial posterior divergence
+      const fastWin = Math.min(len - idx, 5 + (b % 4) * 2);
+      const slowWin = Math.min(len - idx, 20 + b * 6);
+      const pFast = (bigPrefix[idx + fastWin] - bigPrefix[idx] + 2) / (fastWin + 4);
+      const pSlow = (bigPrefix[idx + slowWin] - bigPrefix[idx] + 6) / (slowWin + 12);
+      const drift = pFast - pSlow;
+      const invert = (a & 1) === 1;
+      const targetSize =
+        Math.abs(drift) > 0.02
+          ? (drift > 0 ? (invert ? 0 : 1) : invert ? 1 : 0)
+          : pSlow >= 0.5
+            ? 1
+            : 0;
+      return mapSizeIntToDigit(targetSize, Math.round((pFast + pSlow) * 10) + a + d1 + (targetSeed % 5));
     }
   }
 }
@@ -518,8 +614,8 @@ function executePatternEnsemble(
 
   let bigVotes = 0;
   let smallVotes = 0;
-  const familyBigVotes = new Float64Array(9);
-  const familySmallVotes = new Float64Array(9);
+  const familyBigVotes = new Float64Array(PATTERN_FAMILY_COUNT);
+  const familySmallVotes = new Float64Array(PATTERN_FAMILY_COUNT);
   const digitScores = new Float64Array(10);
   let verifiedActiveCount = 0;
   let totalHitRateSum = 0;
@@ -602,14 +698,15 @@ function executePatternEnsemble(
     digitScores[nextDigit] += weight;
   }
 
-  // --- Additional Quantitative Prediction Systems across up-to-1,000 Live Draws ---
-  // System 2: Multi-Order N-Gram Pattern Replay (n=2, 3, 4) with recency decay
+  // --- Additional Quantitative Prediction Systems across up-to-500 Live Draws ---
+  // System 2: Multi-Order N-Gram Pattern Replay (n=2, 3, 4, 5, 6) with exponential recency decay
   let ngramBigHits = 0;
   let ngramSmallHits = 0;
   const ngramDigitHits = new Float64Array(10);
-  for (let order = 2; order <= 4; order++) {
+  for (let order = 2; order <= 6; order++) {
     if (series.len <= order + 1) continue;
-    const orderWeight = order === 4 ? 2.4 : order === 3 ? 1.6 : 1.0;
+    const orderWeight =
+      order === 6 ? 4.2 : order === 5 ? 3.2 : order === 4 ? 2.4 : order === 3 ? 1.6 : 1.0;
     for (let t = 0; t + order < series.len; t++) {
       let matched = true;
       for (let k = 0; k < order; k++) {
@@ -619,7 +716,7 @@ function executePatternEnsemble(
         }
       }
       if (matched) {
-        const recency = t < 80 ? 1.6 : t < 300 ? 1.2 : 0.9;
+        const recency = t < 60 ? 1.85 : t < 180 ? 1.35 : 0.9;
         const w = orderWeight * recency;
         if (series.sizes[t] === 1) ngramBigHits += w;
         else ngramSmallHits += w;
@@ -656,19 +753,29 @@ function executePatternEnsemble(
   const markov1Small = latestSize === 1 ? series.prefSB[lastIdx] : series.prefSS[lastIdx];
   let markov2Big = 0;
   let markov2Small = 0;
+  let markov3Big = 0;
+  let markov3Small = 0;
   if (series.len >= 4) {
     const s0 = series.sizes[0];
     const s1 = series.sizes[1];
+    const s2 = series.sizes[2];
     for (let t = 0; t + 2 < series.len; t++) {
       if (series.sizes[t + 1] === s0 && series.sizes[t + 2] === s1) {
-        const w = t < 90 ? 1.8 : 1.0;
+        const w = t < 90 ? 1.85 : t < 240 ? 1.25 : 0.9;
         if (series.sizes[t] === 1) markov2Big += w;
         else markov2Small += w;
+        if (t + 3 < series.len && series.sizes[t + 3] === s2) {
+          const w3 = w * 1.45;
+          if (series.sizes[t] === 1) markov3Big += w3;
+          else markov3Small += w3;
+        }
       }
     }
   }
-  const markovWeightedBig = markovRecentBig * 2.5 + markov1Big * 0.45 + markov2Big * 2.0;
-  const markovWeightedSmall = markovRecentSmall * 2.5 + markov1Small * 0.45 + markov2Small * 2.0;
+  const markovWeightedBig =
+    markovRecentBig * 2.3 + markov1Big * 0.45 + markov2Big * 1.9 + markov3Big * 2.4;
+  const markovWeightedSmall =
+    markovRecentSmall * 2.3 + markov1Small * 0.45 + markov2Small * 1.9 + markov3Small * 2.4;
   const markovTotal = Math.max(1, markovWeightedBig + markovWeightedSmall);
   const markovBigShare = markovWeightedBig / markovTotal;
   const markovDiff = markovWeightedBig - markovWeightedSmall;
@@ -840,57 +947,148 @@ function executePatternEnsemble(
     }
   }
 
-  // Blend 558-Pattern Matrix + N-Gram Replay + Multi-Order Markov + Gap Equilibrium + Period Phase + 1K Number Matrix
+  // --- Systems 7–12: Last-500 Analysis, Road Pattern, Bayesian, Chi-Square, Momentum, Spectral & Cross-Matrix ---
+  const analysis500 = computeLast500Analysis(series.digits, series.sizes, series.bigPrefix);
+  const {
+    vote: spectralVote,
+    dominantLag,
+    dominantLagCorr,
+  } = computeSpectralCycleVote(series.digits, series.sizes, neutralTieBit, poolRotate);
+  const { pattern: advancedPattern, vote: roadVote } = detectAdvancedRoadPattern(
+    series.digits,
+    series.sizes,
+    series.streakAt,
+    dominantLag,
+    dominantLagCorr,
+    neutralTieBit,
+    poolRotate
+  );
+  const bayesianVote = computeBayesianPosteriorVote(
+    series.digits,
+    series.sizes,
+    neutralTieBit,
+    poolRotate
+  );
+  const chiSquareVote = computeChiSquarePressureVote(analysis500, neutralTieBit, poolRotate);
+  const momentumVote = computeWaveletMomentumVote(
+    series.digits,
+    series.sizes,
+    neutralTieBit,
+    poolRotate
+  );
+  const { matrix: matrixBase, parityColorVote } = computeMatrixEngineData(
+    series.digits,
+    series.sizes,
+    [],
+    neutralTieBit,
+    poolRotate
+  );
+
+  // Adaptive regime-aware ensemble weighting across all 12 quantitative systems
   const patternBigShare = bigVotes / Math.max(1, bigVotes + smallVotes);
   const ngramBigShare = ngramBigHits / ngramTotal;
   const eqBigShare = Math.min(0.85, Math.max(0.15, 0.5 + eqBigPressure * 0.025));
   const phaseBigShare = phaseBigHits / phaseTotal;
 
+  const wPattern = 0.21;
+  const wNgram = 0.1;
+  const wMarkov = 0.1;
+  const wNumMatrix = 0.1;
+  const wEq = 0.06;
+  const wPhase = 0.06;
+  const wRoad = advancedPattern.historicalMatches >= 6 ? 0.1 : 0.07;
+  const wBayes = 0.06;
+  const wChi = analysis500.chiSquareDigit >= 10 ? 0.07 : 0.05;
+  const wMomentum = 0.06;
+  const wParityColor = 0.05;
+  const wSpectral = Math.abs(dominantLagCorr) >= 0.08 ? 0.06 : 0.04;
+  const totalSysW =
+    wPattern +
+    wNgram +
+    wMarkov +
+    wNumMatrix +
+    wEq +
+    wPhase +
+    wRoad +
+    wBayes +
+    wChi +
+    wMomentum +
+    wParityColor +
+    wSpectral;
+
   const unifiedBigShare =
-    patternBigShare * 0.34 +
-    ngramBigShare * 0.16 +
-    markovBigShare * 0.16 +
-    numberMatrixBigShare * 0.16 +
-    eqBigShare * 0.09 +
-    phaseBigShare * 0.09;
+    (patternBigShare * wPattern +
+      ngramBigShare * wNgram +
+      markovBigShare * wMarkov +
+      numberMatrixBigShare * wNumMatrix +
+      eqBigShare * wEq +
+      phaseBigShare * wPhase +
+      roadVote.bigShare * wRoad +
+      bayesianVote.bigShare * wBayes +
+      chiSquareVote.bigShare * wChi +
+      momentumVote.bigShare * wMomentum +
+      parityColorVote.bigShare * wParityColor +
+      spectralVote.bigShare * wSpectral) /
+    totalSysW;
 
   const predictedSize: WinGoSize =
-    unifiedBigShare > 0.502
+    unifiedBigShare > 0.5015
       ? 'BIG'
-      : unifiedBigShare < 0.498
+      : unifiedBigShare < 0.4985
         ? 'SMALL'
         : neutralTieBit === 1
           ? 'BIG'
           : 'SMALL';
   const candidateDigits: readonly number[] = predictedSize === 'BIG' ? BIG_POOL : SMALL_POOL;
 
-  // Normalize 558-pattern digit weights relative to average so all 6 systems co-govern final 0-9 selection
+  // Normalize 780-pattern digit weights so all 12 systems co-govern final 0-9 selection
   let maxPatternDigitScore = 1;
   for (const d of candidateDigits) {
     if (digitScores[d] > maxPatternDigitScore) maxPatternDigitScore = digitScores[d];
   }
 
-  const rankedDigits = candidateDigits
+  const rankedRaw = candidateDigits
     .map((d, poolIdx) => {
       const patternNorm = (digitScores[d] / maxPatternDigitScore) * 14;
-      const numMatrixPart = numberMatrixScores[d] * 1.45;
+      const numMatrixPart = numberMatrixScores[d] * 1.4;
       const consensusPart =
-        (d === ngramDigit ? ngramConf * 0.14 : 0) +
-        (d === markovDigit ? markovConf * 0.14 : 0) +
-        (d === eqDigit ? eqConf * 0.1 : 0) +
-        (d === phaseDigit ? phaseConf * 0.12 : 0) +
-        (d === numberMatrixDigit ? numberMatrixConf * 0.16 : 0) +
-        (d === pattern558Digit ? pattern558Conf * 0.12 : 0);
-      const recentEqPart = (avgPerDigit50 - digitFreq50[d]) * 0.65;
+        (d === ngramDigit ? ngramConf * 0.12 : 0) +
+        (d === markovDigit ? markovConf * 0.12 : 0) +
+        (d === eqDigit ? eqConf * 0.08 : 0) +
+        (d === phaseDigit ? phaseConf * 0.1 : 0) +
+        (d === numberMatrixDigit ? numberMatrixConf * 0.15 : 0) +
+        (d === pattern558Digit ? pattern558Conf * 0.11 : 0) +
+        (d === roadVote.predictedDigit ? roadVote.confidence * 0.11 : 0) +
+        (d === bayesianVote.predictedDigit ? bayesianVote.confidence * 0.09 : 0) +
+        (d === chiSquareVote.predictedDigit ? chiSquareVote.confidence * 0.09 : 0) +
+        (d === momentumVote.predictedDigit ? momentumVote.confidence * 0.08 : 0) +
+        (d === parityColorVote.predictedDigit ? parityColorVote.confidence * 0.08 : 0) +
+        (d === spectralVote.predictedDigit ? spectralVote.confidence * 0.08 : 0);
+      const recentEqPart = (avgPerDigit50 - digitFreq50[d]) * 0.6;
       const harmonicTie = ((poolIdx + poolRotate) % 5) * 0.02;
       return {
         digit: d,
-        score: patternNorm + numMatrixPart + consensusPart + recentEqPart + harmonicTie,
+        score: Math.max(0.1, patternNorm + numMatrixPart + consensusPart + recentEqPart + harmonicTie),
       };
     })
     .sort((a, b) => b.score - a.score);
-  const predictedDigit: number = rankedDigits[0].digit;
-  const secondaryDigit: number = rankedDigits[1]?.digit ?? candidateDigits[(poolRotate + 1) % 5];
+
+  const rankedScoreSum = rankedRaw.reduce((acc, r) => acc + r.score, 0) || 1;
+  const topRankedDigits: RankedDigitEntry[] = rankedRaw.slice(0, 3).map((r) => ({
+    digit: r.digit,
+    scorePct: Math.max(8, Math.min(72, Math.round((r.score / rankedScoreSum) * 100))),
+    size: predictedSize,
+    color: digitToColor(r.digit),
+  }));
+
+  const matrixEngine: MatrixEngineData = {
+    ...matrixBase,
+    topRankedDigits,
+  };
+
+  const predictedDigit: number = rankedRaw[0].digit;
+  const secondaryDigit: number = rankedRaw[1]?.digit ?? candidateDigits[(poolRotate + 1) % 5];
+  const tertiaryDigit: number = rankedRaw[2]?.digit ?? candidateDigits[(poolRotate + 2) % 5];
 
   const predictedColor = digitToColor(predictedDigit);
   const topSpec = predictedSize === 'BIG' ? bestBigMatchSpec : bestSmallMatchSpec;
@@ -899,25 +1097,44 @@ function executePatternEnsemble(
 
   const systemVotes: PredictionSystemVote[] = [
     {
-      id: 'patterns-558',
-      label: '558-Pattern Matrix',
+      id: 'patterns-780',
+      label: '780-Pattern Matrix',
       predictedSize: pattern558Size,
       predictedDigit: pattern558Digit,
       confidence: pattern558Conf,
+      weight: Math.round((wPattern / totalSysW) * 100),
     },
     {
       id: 'ngram-replay',
-      label: 'N-Gram Replay',
+      label: 'N-Gram Replay (n2–6)',
       predictedSize: ngramSize,
       predictedDigit: ngramDigit,
       confidence: ngramConf,
+      weight: Math.round((wNgram / totalSysW) * 100),
     },
     {
       id: 'markov-kernel',
-      label: 'Markov Kernel k1-k3',
+      label: 'Markov Kernel k1–k3',
       predictedSize: markovSize,
       predictedDigit: markovDigit,
       confidence: markovConf,
+      weight: Math.round((wMarkov / totalSysW) * 100),
+    },
+    {
+      id: 'number-matrix-500',
+      label: '10×10 Digit Matrix',
+      predictedSize: numberMatrixSize,
+      predictedDigit: numberMatrixDigit,
+      confidence: numberMatrixConf,
+      weight: Math.round((wNumMatrix / totalSysW) * 100),
+    },
+    {
+      id: 'road-pattern',
+      label: `Road (${advancedPattern.code})`,
+      predictedSize: roadVote.predictedSize,
+      predictedDigit: roadVote.predictedDigit,
+      confidence: roadVote.confidence,
+      weight: Math.round((wRoad / totalSysW) * 100),
     },
     {
       id: 'gap-equilibrium',
@@ -925,6 +1142,7 @@ function executePatternEnsemble(
       predictedSize: eqSize,
       predictedDigit: eqDigit,
       confidence: eqConf,
+      weight: Math.round((wEq / totalSysW) * 100),
     },
     {
       id: 'period-phase',
@@ -932,21 +1150,55 @@ function executePatternEnsemble(
       predictedSize: phaseSize,
       predictedDigit: phaseDigit,
       confidence: phaseConf,
+      weight: Math.round((wPhase / totalSysW) * 100),
     },
     {
-      id: 'number-matrix-500',
-      label: '500 Matrix Modal',
-      predictedSize: numberMatrixSize,
-      predictedDigit: numberMatrixDigit,
-      confidence: numberMatrixConf,
+      id: 'bayesian-beta',
+      label: 'Bayesian Posterior',
+      predictedSize: bayesianVote.predictedSize,
+      predictedDigit: bayesianVote.predictedDigit,
+      confidence: bayesianVote.confidence,
+      weight: Math.round((wBayes / totalSysW) * 100),
+    },
+    {
+      id: 'chi-square-bias',
+      label: 'Chi-Square Pressure',
+      predictedSize: chiSquareVote.predictedSize,
+      predictedDigit: chiSquareVote.predictedDigit,
+      confidence: chiSquareVote.confidence,
+      weight: Math.round((wChi / totalSysW) * 100),
+    },
+    {
+      id: 'wavelet-momentum',
+      label: 'EMA / RSI Momentum',
+      predictedSize: momentumVote.predictedSize,
+      predictedDigit: momentumVote.predictedDigit,
+      confidence: momentumVote.confidence,
+      weight: Math.round((wMomentum / totalSysW) * 100),
+    },
+    {
+      id: 'parity-color-matrix',
+      label: 'Color × Parity Matrix',
+      predictedSize: parityColorVote.predictedSize,
+      predictedDigit: parityColorVote.predictedDigit,
+      confidence: parityColorVote.confidence,
+      weight: Math.round((wParityColor / totalSysW) * 100),
+    },
+    {
+      id: 'spectral-cycle',
+      label: `Spectral Lag-${dominantLag}`,
+      predictedSize: spectralVote.predictedSize,
+      predictedDigit: spectralVote.predictedDigit,
+      confidence: spectralVote.confidence,
+      weight: Math.round((wSpectral / totalSysW) * 100),
     },
   ];
   const systemAgreementCount = systemVotes.filter((v) => v.predictedSize === predictedSize).length;
   const totalSystems = systemVotes.length;
 
-  // 9-Family Consensus Matrix + Multi-System Probability Split
+  // 12-Family Consensus Matrix + Multi-System Probability Split
   let familyAgreementCount = 0;
-  for (let f = 0; f < 9; f++) {
+  for (let f = 0; f < PATTERN_FAMILY_COUNT; f++) {
     const famIsBig = familyBigVotes[f] >= familySmallVotes[f];
     if ((predictedSize === 'BIG' && famIsBig) || (predictedSize === 'SMALL' && !famIsBig)) {
       familyAgreementCount++;
@@ -957,13 +1209,13 @@ function executePatternEnsemble(
   const smallProbabilityPct = 100 - bigProbabilityPct;
 
   const unifiedMargin = Math.abs(unifiedBigShare - 0.5) * 2;
-  const familyBonus = (familyAgreementCount / 9) * 5;
-  const systemBonus = (systemAgreementCount / totalSystems) * 5;
+  const familyBonus = (familyAgreementCount / PATTERN_FAMILY_COUNT) * 5;
+  const systemBonus = (systemAgreementCount / totalSystems) * 6;
   const signalStrength = Math.min(
     98,
     Math.max(
       74,
-      Math.round(71 + unifiedMargin * 95 + (Math.max(50, topHitRate) - 50) * 0.2 + familyBonus + systemBonus)
+      Math.round(70 + unifiedMargin * 95 + (Math.max(50, topHitRate) - 50) * 0.2 + familyBonus + systemBonus)
     )
   );
 
@@ -1004,7 +1256,14 @@ function executePatternEnsemble(
   const entropyIndex = Math.round(Math.min(1, Math.max(0.1, shannonEntropy / Math.log2(10))) * 100) / 100;
   const convergencePct = Math.min(
     99,
-    Math.max(45, Math.round(((familyAgreementCount / 9) * 0.45 + (systemAgreementCount / totalSystems) * 0.55) * 100))
+    Math.max(
+      45,
+      Math.round(
+        ((familyAgreementCount / PATTERN_FAMILY_COUNT) * 0.42 +
+          (systemAgreementCount / totalSystems) * 0.58) *
+          100
+      )
+    )
   );
   const brainScore = Math.min(
     99,
@@ -1059,12 +1318,16 @@ function executePatternEnsemble(
     bigProbabilityPct,
     smallProbabilityPct,
     secondaryDigit,
+    tertiaryDigit,
     familyAgreementCount,
-    totalFamilies: 9,
+    totalFamilies: PATTERN_FAMILY_COUNT,
     systemVotes,
     systemAgreementCount,
     totalSystems,
     matrixModal,
+    analysis500,
+    advancedPattern,
+    matrixEngine,
     currentStreak: {
       count: series.streakAt[0] || 1,
       size: series.sizes[0] === 1 ? 'BIG' : 'SMALL',

@@ -54,7 +54,7 @@ test('prediction engine evaluates all 558 Big/Small patterns across 500 API draw
   const res5m = runWinGoPredictionEngine(draws700, '5m', '20261125100030151');
 
   assert.equal(res30s.analyzedDrawCount, 500);
-  assert.equal(res30s.totalPatternsEvaluated, 558);
+  assert.equal(res30s.totalPatternsEvaluated, 780);
   assert.equal(res30s.bigCount500 + res30s.smallCount500, 500);
   assert.equal(res30s, res30sRepeat);
   assert.ok(res30s.predictedDigit >= 0 && res30s.predictedDigit <= 9);
@@ -70,15 +70,23 @@ test('prediction engine evaluates all 558 Big/Small patterns across 500 API draw
   assert.equal(res1m.interval, '1m');
   assert.equal(res1m.analyzedDrawCount, 500);
   assert.ok(res1m.verifiedActiveCount > 0);
+  assert.equal(res1m.totalSystems, 12);
+  assert.equal(res1m.analysis500?.sampleSize, 500);
+  assert.equal(res1m.analysis500?.windows.length, 5);
+  assert.equal(res1m.matrixEngine?.digitTransition10x10.length, 100);
+  const matrixSum = res1m.matrixEngine!.digitTransition10x10.reduce((a, b) => a + b, 0);
+  assert.equal(matrixSum, 499);
+  assert.equal(res1m.matrixEngine?.beadRoad.length, 30);
+  assert.ok(res1m.advancedPattern);
   assert.equal(res3m.interval, '3m');
   assert.equal(res3m.analyzedDrawCount, 500);
-  assert.equal(res3m.totalPatternsEvaluated, 558);
-  assert.equal(res3m.totalSystems, 6);
+  assert.equal(res3m.totalPatternsEvaluated, 780);
+  assert.equal(res3m.totalSystems, 12);
   assert.equal(res5m.interval, '5m');
   assert.equal(res5m.analyzedDrawCount, 500);
-  assert.equal(res5m.totalPatternsEvaluated, 558);
-  assert.equal(res5m.totalSystems, 6);
-  assert.ok(elapsed < 250, `Expected <250ms calculation for 500 draws, got ${elapsed}ms`);
+  assert.equal(res5m.totalPatternsEvaluated, 780);
+  assert.equal(res5m.totalSystems, 12);
+  assert.ok(elapsed < 300, `Expected <300ms calculation for 500 draws across 780 patterns & 12 systems, got ${elapsed}ms`);
 });
 
 test('LRU memoization cache hits immediately, invalidates on draw changes, and respects max capacity', async () => {
@@ -129,15 +137,25 @@ test('compact TypedArray payload matches full object engine across 500 draws and
   assert.ok(fullRes.bigProbabilityPct >= 12 && fullRes.bigProbabilityPct <= 88);
   assert.notEqual(fullRes.secondaryDigit, fullRes.predictedDigit);
   assert.equal(digitToSize(fullRes.secondaryDigit), fullRes.predictedSize);
-  assert.ok(fullRes.familyAgreementCount >= 1 && fullRes.familyAgreementCount <= 9);
-  assert.equal(fullRes.totalFamilies, 9);
-  assert.equal(fullRes.totalSystems, 6);
-  assert.equal(fullRes.systemVotes?.length, 6);
+  assert.ok(typeof fullRes.tertiaryDigit === 'number');
+  assert.notEqual(fullRes.tertiaryDigit, fullRes.predictedDigit);
+  assert.notEqual(fullRes.tertiaryDigit, fullRes.secondaryDigit);
+  assert.ok(fullRes.familyAgreementCount >= 1 && fullRes.familyAgreementCount <= 12);
+  assert.equal(fullRes.totalFamilies, 12);
+  assert.equal(fullRes.totalSystems, 12);
+  assert.equal(fullRes.systemVotes?.length, 12);
   assert.ok(fullRes.systemVotes?.some((v) => v.id === 'number-matrix-500'));
-  assert.ok((fullRes.systemAgreementCount ?? 0) >= 1 && (fullRes.systemAgreementCount ?? 0) <= 6);
-  assert.equal(compactRes.totalSystems, 6);
+  assert.ok(fullRes.systemVotes?.some((v) => v.id === 'road-pattern'));
+  assert.ok(fullRes.systemVotes?.some((v) => v.id === 'bayesian-beta'));
+  assert.ok(fullRes.systemVotes?.some((v) => v.id === 'chi-square-bias'));
+  assert.ok(fullRes.systemVotes?.some((v) => v.id === 'wavelet-momentum'));
+  assert.ok(fullRes.systemVotes?.some((v) => v.id === 'parity-color-matrix'));
+  assert.ok(fullRes.systemVotes?.some((v) => v.id === 'spectral-cycle'));
+  assert.ok((fullRes.systemAgreementCount ?? 0) >= 1 && (fullRes.systemAgreementCount ?? 0) <= 12);
+  assert.equal(compactRes.totalSystems, 12);
   assert.equal(compactRes.systemAgreementCount, fullRes.systemAgreementCount);
   assert.equal(compactRes.matrixModal?.brainScore, fullRes.matrixModal?.brainScore);
+  assert.equal(compactRes.advancedPattern?.code, fullRes.advancedPattern?.code);
   assert.ok(fullRes.currentStreak.count >= 1);
 });
 

@@ -13,6 +13,7 @@ import {
 export interface ApiWinGoPayload {
   ok: boolean;
   locked?: boolean;
+  numberLocked?: boolean;
   unchanged?: boolean;
   source?: 'live' | 'sync-buffer';
   sourceProvider?: 'khelv' | 'jaiclub' | 'dmplay' | 'ar-lottery' | 'sync-buffer';
@@ -30,17 +31,23 @@ export interface ApiWinGoPayload {
   timestamp?: number;
   sessionRegistered?: boolean;
   sessionUnlocked?: boolean;
+  sessionNumberUnlocked?: boolean;
   sessionAccountId?: string;
   sessionWalletBalance?: number | null;
   sessionActivationExpiresAt?: number | null;
+  sessionNumberActivationExpiresAt?: number | null;
+  isVipAzxOwner?: boolean;
 }
 
 export interface SessionSyncPayload {
   registered: boolean;
   unlocked: boolean;
+  numberUnlocked: boolean;
   accountId: string;
   walletBalance: number | null;
   activationExpiresAt: number | null;
+  numberActivationExpiresAt: number | null;
+  isVipAzxOwner?: boolean;
 }
 
 export interface IntervalPipelineState {
@@ -203,13 +210,16 @@ export function createWinGoDataPipeline(customDeps?: Partial<PipelineDeps>) {
     if (
       typeof payload.sessionRegistered !== 'boolean' &&
       typeof payload.sessionUnlocked !== 'boolean' &&
+      typeof payload.sessionNumberUnlocked !== 'boolean' &&
+      typeof payload.isVipAzxOwner !== 'boolean' &&
       payload.sessionWalletBalance === undefined
     ) {
       return;
     }
     const snapshot: SessionSyncPayload = {
-      registered: Boolean(payload.sessionRegistered || payload.sessionUnlocked),
-      unlocked: Boolean(payload.sessionUnlocked),
+      registered: Boolean(payload.sessionRegistered || payload.sessionUnlocked || payload.sessionNumberUnlocked),
+      unlocked: Boolean(payload.sessionUnlocked || payload.sessionNumberUnlocked),
+      numberUnlocked: Boolean(payload.sessionNumberUnlocked),
       accountId: typeof payload.sessionAccountId === 'string' ? payload.sessionAccountId : '',
       walletBalance:
         typeof payload.sessionWalletBalance === 'number' && Number.isFinite(payload.sessionWalletBalance)
@@ -219,6 +229,13 @@ export function createWinGoDataPipeline(customDeps?: Partial<PipelineDeps>) {
         typeof payload.sessionActivationExpiresAt === 'number' && Number.isFinite(payload.sessionActivationExpiresAt)
           ? payload.sessionActivationExpiresAt
           : null,
+      numberActivationExpiresAt:
+        typeof payload.sessionNumberActivationExpiresAt === 'number' && Number.isFinite(payload.sessionNumberActivationExpiresAt)
+          ? payload.sessionNumberActivationExpiresAt
+          : null,
+      ...(typeof payload.isVipAzxOwner === 'boolean'
+        ? { isVipAzxOwner: payload.isVipAzxOwner }
+        : {}),
     };
     for (const listener of sessionListeners) {
       try {
@@ -485,11 +502,20 @@ export function createWinGoDataPipeline(customDeps?: Partial<PipelineDeps>) {
       }
 
       if (payload.serverPrediction) {
+        const isServerDigitMasked = payload.serverPrediction.predictedDigit < 0 || payload.numberLocked === true;
         st.serverPrediction = payload.serverPrediction;
-        st.precomputedKey = newKey;
-        st.precomputedResult = !isDifferentKey
-          ? preserveExistingAiConsensus(payload.serverPrediction, st.precomputedResult)
-          : payload.serverPrediction;
+        if (!isServerDigitMasked) {
+          st.precomputedKey = newKey;
+          st.precomputedResult = !isDifferentKey
+            ? preserveExistingAiConsensus(payload.serverPrediction, st.precomputedResult)
+            : payload.serverPrediction;
+        } else {
+          // Tier 1 (₹500) only: keep BIG/SMALL + signal strength from serverPrediction without exposing masked digit
+          st.precomputedKey = newKey;
+          st.precomputedResult = !isDifferentKey
+            ? preserveExistingAiConsensus(payload.serverPrediction, st.precomputedResult)
+            : payload.serverPrediction;
+        }
       } else if (isDifferentKey) {
         st.precomputedKey = '';
         st.precomputedResult = null;
@@ -613,8 +639,9 @@ export function createWinGoDataPipeline(customDeps?: Partial<PipelineDeps>) {
     }
     if (started && authToken) {
       connectStream();
+      void syncInterval('1m');
       for (const iv of WINGO_INTERVALS) {
-        void syncInterval(iv);
+        if (iv !== '1m') void syncInterval(iv);
       }
     }
   };
@@ -624,8 +651,9 @@ export function createWinGoDataPipeline(customDeps?: Partial<PipelineDeps>) {
     started = true;
     void checkAiCapability();
     connectStream();
+    void syncInterval('1m');
     for (const iv of WINGO_INTERVALS) {
-      void syncInterval(iv);
+      if (iv !== '1m') void syncInterval(iv);
     }
   };
 

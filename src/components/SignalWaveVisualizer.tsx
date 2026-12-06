@@ -30,12 +30,6 @@ export const SignalWaveVisualizer: React.FC<SignalWaveVisualizerProps> = ({
   const barSpeed = Math.max(0.75, 1.55 * intervalFactor - (signalStrength - 70) * 0.012).toFixed(2);
   const fillPercent = Math.min(92, Math.max(42, Math.round(signalStrength * 0.86)));
 
-  const strokePrimary = '#38bdf8';
-  const fillPrimary = 'rgba(37, 99, 235, 0.34)';
-  const accentGlow = 'text-amber-200';
-  const barGradient =
-    'from-blue-950/90 via-blue-500 to-sky-300 shadow-[0_0_8px_rgba(56,189,248,0.5)]';
-
   return (
     <div
       data-testid="live-wingo-wave"
@@ -47,7 +41,7 @@ export const SignalWaveVisualizer: React.FC<SignalWaveVisualizerProps> = ({
           '--bar-speed': `${barSpeed}s`,
         } as React.CSSProperties
       }
-      className="dragon-glass-card relative w-full overflow-hidden rounded-xl border border-sky-400/45 bg-gradient-to-b from-[#0a1b42]/95 via-[#050f28]/95 to-[#020614]/98 px-2.5 py-2"
+      className="dragon-glass-card azx-border-left relative w-full overflow-hidden rounded-xl border px-2.5 py-2"
     >
       {/* Pure-CSS GPU-Composited Dual Sine Wave Ribbons synced to WinGo 30s–5m harmonics */}
       <div
@@ -62,12 +56,12 @@ export const SignalWaveVisualizer: React.FC<SignalWaveVisualizerProps> = ({
         >
           <path
             d="M0,26 C33,10 66,42 100,26 C133,10 166,42 200,26 C233,10 266,42 300,26 C333,10 366,42 400,26 L400,48 L0,48 Z"
-            fill={fillPrimary}
+            style={{ fill: 'var(--theme-left-deep)', fillOpacity: 0.36 }}
           />
           <path
             d="M0,26 C33,10 66,42 100,26 C133,10 166,42 200,26 C233,10 266,42 300,26 C333,10 366,42 400,26"
             fill="none"
-            stroke={strokePrimary}
+            style={{ stroke: 'var(--theme-left)' }}
             strokeWidth="1.6"
             strokeOpacity="0.88"
           />
@@ -80,35 +74,32 @@ export const SignalWaveVisualizer: React.FC<SignalWaveVisualizerProps> = ({
         >
           <path
             d="M0,28 C25,40 50,14 75,28 C100,40 125,14 150,28 C175,40 200,14 225,28 C250,40 275,14 300,28 C325,40 350,14 375,28 C388,35 394,31 400,28 L400,48 L0,48 Z"
-            fill="rgba(29, 78, 216, 0.36)"
+            style={{ fill: 'var(--theme-right-deep)', fillOpacity: 0.34 }}
           />
           <path
             d="M0,28 C25,40 50,14 75,28 C100,40 125,14 150,28 C175,40 200,14 225,28 C250,40 275,14 300,28 C325,40 350,14 375,28 C388,35 394,31 400,28"
             fill="none"
-            stroke="#fbbf24"
+            style={{ stroke: 'var(--theme-gold)' }}
             strokeWidth="1.15"
-            strokeOpacity="0.58"
+            strokeOpacity="0.65"
           />
         </svg>
       </div>
 
       {/* Header Row */}
       <div className="relative z-10 mb-1 flex items-center justify-between text-[10px] font-semibold tracking-wider">
-        <span className="flex items-center gap-1.5 text-sky-100/90 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
+        <span className="azx-text-left flex items-center gap-1.5 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
           <span
-            className={`h-1.5 w-1.5 rounded-full ${
-              isUrgent ? 'animate-ping bg-amber-300' : 'animate-pulse bg-sky-300'
-            }`}
+            className={`h-1.5 w-1.5 rounded-full ${isUrgent ? 'animate-ping' : 'animate-pulse'}`}
+            style={{ backgroundColor: isUrgent ? 'var(--theme-gold)' : 'var(--theme-left)' }}
           />
           <span>Live AI Signal</span>
-          <span className="text-sky-300/45" aria-hidden="true">·</span>
-          <span className="font-mono-tabular text-[9px] font-bold text-amber-200/95">
+          <span className="opacity-45" aria-hidden="true">·</span>
+          <span className="font-mono-tabular azx-text-accent text-[9px] font-bold">
             {interval.toUpperCase()}
           </span>
         </span>
-        <span
-          className={`font-mono-tabular font-bold drop-shadow-[0_0_8px_rgba(56,189,248,0.65)] ${accentGlow}`}
-        >
+        <span className="font-mono-tabular azx-text-accent azx-glow-text font-bold">
           {signalStrength}%
         </span>
       </div>
@@ -133,7 +124,7 @@ export const SignalWaveVisualizer: React.FC<SignalWaveVisualizerProps> = ({
           return (
             <span
               key={idx}
-              className={`css-wave-bar flex-1 rounded-t-full bg-gradient-to-t ${barGradient}`}
+              className="css-wave-bar azx-wave-bar flex-1 rounded-t-full"
               style={{
                 height: `${heightPct}%`,
                 animationDelay: `${(idx * (interval === '30s' ? 0.06 : 0.085)).toFixed(2)}s`,

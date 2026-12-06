@@ -4,31 +4,39 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AdminPanelModal } from './components/AdminPanelModal';
 import { ElectricEmberCanvas } from './components/ElectricEmberCanvas';
 import { FloatingDragonHud } from './components/FloatingDragonHud';
 import { GameBackgroundFrame } from './components/GameBackgroundFrame';
 import { SplashScreen } from './components/SplashScreen';
 import { UserProfileGate } from './components/UserProfileGate';
+import { WinPartyPopup, type WinCelebrationEvent } from './components/WinPartyPopup';
+import {
+  DEFAULT_UI_CONFIG,
+  resolveEffectiveIframeSrc,
+  resolveThemePalette,
+  type AppUiConfig,
+} from './utils/adminConfig';
 import { installClientAntiCrackShield } from './utils/clientShield';
 import {
   computeCountdown,
-  formatActivationTimer,
+  hasFundedNumberWallet,
   hasLiveGameTokenInStorage,
   isActivationActive,
   resolveHudStage,
-  shouldOpenMemberVerification,
+  resolvePredictionTier,
   type HudSessionSignals,
   type HudStage,
 } from './utils/hudState';
-import { playHapticFeedback } from './utils/peacefulSound';
+import { playHapticFeedback, playWinCelebrationSound } from './utils/peacefulSound';
 import {
   buildSplashWelcomeMessage,
   buildStageAnnouncement,
   speakBilingual,
   stopSpeaking,
 } from './utils/speakerVoice';
-import { validateUserProfileInput, type UserGender } from './utils/userProfile';
 import { wingoDataPipeline } from './utils/wingoDataPipeline';
+import type { UserGender } from './utils/userProfile';
 import {
   getWinGoPeriodSeconds,
   type WinGoInterval,
@@ -48,71 +56,17 @@ interface ServerSecuritySnapshot {
   ok: boolean;
   sid?: string;
   sessionToken?: string;
-  profileCompleted?: boolean;
-  userName?: string;
-  userGender?: UserGender | '';
-  isVipAzxOwner?: boolean;
   activeInterval?: WinGoInterval;
   registered?: boolean;
   unlocked?: boolean;
+  numberUnlocked?: boolean;
   activationExpiresAt?: number | null;
+  numberActivationExpiresAt?: number | null;
   accountId?: string;
   walletBalance?: number | null;
   inWinGoPage?: boolean;
+  isVipAzxOwner?: boolean;
   serverNowMs?: number;
-}
-
-const PRIME_LOCAL_PROFILE_KEY = 'prime_verified_profile_v1';
-
-interface LocalVerifiedProfile {
-  name: string;
-  gender: UserGender;
-  isVipAzxOwner: boolean;
-  gameRegistered: boolean;
-}
-
-function readLocalVerifiedProfile(): LocalVerifiedProfile | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = window.localStorage.getItem(PRIME_LOCAL_PROFILE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as {
-      name?: unknown;
-      gender?: unknown;
-      gameRegistered?: unknown;
-    } | null;
-    const check = validateUserProfileInput({
-      name: typeof parsed?.name === 'string' ? parsed.name : '',
-      gender: typeof parsed?.gender === 'string' ? parsed.gender : '',
-    });
-    if (!check.ok) return null;
-    return {
-      name: check.name,
-      gender: check.gender,
-      isVipAzxOwner: check.isVipAzxOwner,
-      gameRegistered: parsed?.gameRegistered === true,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function writeLocalVerifiedProfile(
-  name: string,
-  gender: string,
-  gameRegistered: boolean = false
-): void {
-  if (typeof window === 'undefined') return;
-  const check = validateUserProfileInput({ name, gender });
-  if (!check.ok) return;
-  try {
-    window.localStorage.setItem(
-      PRIME_LOCAL_PROFILE_KEY,
-      JSON.stringify({ name: check.name, gender: check.gender, gameRegistered })
-    );
-  } catch {
-    // ignore storage quota / private mode error
-  }
 }
 
 let sharedSessionBootstrapPromise: Promise<ServerSecuritySnapshot | null> | null = null;
@@ -138,24 +92,16 @@ export default function App() {
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
   const autostart = initialParams?.get('autostart') === '1';
 
-  const initialLocalProfile = readLocalVerifiedProfile();
   const [showSplash, setShowSplash] = useState(() => !autostart);
-  const [profileCompleted, setProfileCompleted] = useState<boolean>(() =>
-    Boolean(initialLocalProfile?.gameRegistered) &&
-    !initialLocalProfile?.isVipAzxOwner &&
-    hasLiveGameTokenInStorage()
-  );
-  const [userName, setUserName] = useState<string>(() =>
-    initialLocalProfile?.isVipAzxOwner ? '' : (initialLocalProfile?.name ?? '')
-  );
-  const [userGender, setUserGender] = useState<UserGender | ''>(() =>
-    initialLocalProfile?.isVipAzxOwner ? '' : (initialLocalProfile?.gender ?? '')
-  );
-  const [isVipAzxOwner, setIsVipAzxOwner] = useState<boolean>(() => Boolean(initialLocalProfile?.isVipAzxOwner));
-  const [isSavingProfile, setIsSavingProfile] = useState<boolean>(false);
-  const [profileError, setProfileError] = useState<string>('');
+  const [showOwnerVerification, setShowOwnerVerification] = useState(false);
+  const [showAdminPanel, setShowAdminPanel] = useState(false);
+  const [uiConfig, setUiConfig] = useState<AppUiConfig>(() => ({ ...DEFAULT_UI_CONFIG }));
+  const [previewConfig, setPreviewConfig] = useState<AppUiConfig | null>(null);
+  const activeUiConfig = previewConfig ?? uiConfig;
+  const [frameReloadKey, setFrameReloadKey] = useState(0);
+  const [isVipAzxOwner, setIsVipAzxOwner] = useState(false);
   const [stealthHidden, setStealthHidden] = useState(false);
-  const speakerEnabled = true;
+  const speakerEnabled = activeUiConfig.voiceEnabled;
 
   const [signals, setSignals] = useState<HudSessionSignals>({
     isRegistered: false,
@@ -163,6 +109,7 @@ export default function App() {
     inWinGoPage: false,
     walletCheckPassed: false,
     hasUnlockedMember: false,
+    hasNumberUnlock: false,
     vipNoDeposit: false,
   });
 
@@ -171,11 +118,10 @@ export default function App() {
     'idle' | 'checking' | 'verified' | 'empty'
   >('idle');
   const [hasGeneratedPrediction, setHasGeneratedPrediction] = useState<boolean>(false);
+  const [numberUnlocked, setNumberUnlocked] = useState<boolean>(false);
   const [accountId, setAccountId] = useState<string>('');
-  const [activationExpiresAt, setActivationExpiresAt] = useState<number | null>(null);
-  const [clockNowMs, setClockNowMs] = useState<number>(() => Date.now());
 
-  const stage: HudStage = resolveHudStage({ ...signals, vipNoDeposit: isVipAzxOwner });
+  const stage: HudStage = resolveHudStage(signals);
 
   const intervalMode: WinGoInterval = '1m';
   const [countdown, setCountdown] = useState<number>(() => computeCountdown('1m'));
@@ -187,6 +133,7 @@ export default function App() {
   const [sourceProvider, setSourceProvider] = useState<'khelv' | 'jaiclub' | 'dmplay' | 'ar-lottery' | 'sync-buffer'>('sync-buffer');
   const [signalPulseKey, setSignalPulseKey] = useState<number>(0);
   const [isFetching, setIsFetching] = useState<boolean>(false);
+  const [activeWinCelebration, setActiveWinCelebration] = useState<WinCelebrationEvent | null>(null);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const panelContainerRef = useRef<HTMLDivElement | null>(null);
@@ -194,13 +141,15 @@ export default function App() {
   const sessionTokenRef = useRef<string | null>(null);
   const accountIdRef = useRef<string>('');
   const walletBalanceRef = useRef<number | null>(null);
+  const isVipAzxOwnerRef = useRef<boolean>(false);
   const sessionUnlockedRef = useRef<boolean>(false);
+  const sessionNumberUnlockedRef = useRef<boolean>(false);
   const activationExpiresAtRef = useRef<number | null>(null);
+  const numberActivationExpiresAtRef = useRef<number | null>(null);
   const serverClockOffsetRef = useRef<number>(0);
   const speakerEnabledRef = useRef<boolean>(speakerEnabled);
   const splashWelcomedRef = useRef<boolean>(false);
   const prevStageRef = useRef<HudStage>(stage);
-  const prevNavStageRef = useRef<HudStage>(stage);
   const stageRef = useRef<HudStage>(stage);
   const autoOpenedDepositRef = useRef<boolean>(false);
   const autoOpenedWinGoRef = useRef<boolean>(false);
@@ -214,17 +163,14 @@ export default function App() {
   const nextPeriodRef = useRef<string>(nextPeriod);
   const countdownRef = useRef<number>(countdown);
   const walletCheckTimerRef = useRef<number | null>(null);
-  const localProfileSyncedSidRef = useRef<string>('');
-  const hasSubmittedProfileThisPageRef = useRef<boolean>(false);
   const frameSyncSeqRef = useRef<number>(0);
   const lastAppliedFrameSyncSeqRef = useRef<number>(0);
-  const userNameRef = useRef<string>(userName);
-  const userGenderRef = useRef<UserGender | ''>(userGender);
   const lastHapticTickKeyRef = useRef<string>('');
-  useEffect(() => {
-    userNameRef.current = userName;
-    userGenderRef.current = userGender;
-  }, [userGender, userName]);
+  const lastCelebratedWinKeyRef = useRef<string>(
+    winStreakState.totalWins > 0 && winStreakState.lastEvaluatedIssue
+      ? `${winStreakState.totalWins}:${winStreakState.lastEvaluatedIssue}`
+      : ''
+  );
 
   useEffect(() => {
     stageRef.current = stage;
@@ -233,6 +179,43 @@ export default function App() {
   useEffect(() => {
     saveWinStreakState(winStreakState);
   }, [winStreakState]);
+
+  useEffect(() => {
+    if (
+      winStreakState.lastOutcome !== 'WIN' ||
+      winStreakState.totalWins <= 0 ||
+      !winStreakState.lastEvaluatedIssue
+    ) {
+      return;
+    }
+    const celebrationKey = `${winStreakState.totalWins}:${winStreakState.lastEvaluatedIssue}`;
+    if (lastCelebratedWinKeyRef.current === celebrationKey) return;
+    lastCelebratedWinKeyRef.current = celebrationKey;
+
+    if (stageRef.current !== 'result' || stealthHidden) return;
+    const detail = winStreakState.lastWinDetail;
+    const fallbackSize = predictionRef.current?.predictedSize ?? 'BIG';
+    const fallbackDigit = sessionNumberUnlockedRef.current
+      ? (predictionRef.current?.predictedDigit ?? (fallbackSize === 'BIG' ? 7 : 2))
+      : -1;
+    setActiveWinCelebration({
+      id: celebrationKey,
+      issueNumber: detail?.issueNumber || winStreakState.lastEvaluatedIssue,
+      predictedSize: detail?.predictedSize || fallbackSize,
+      actualDigit: detail?.actualDigit ?? fallbackDigit,
+      actualSize: detail?.actualSize || fallbackSize,
+      consecutiveWins: winStreakState.consecutiveWins,
+      totalWins: winStreakState.totalWins,
+    });
+    playWinCelebrationSound();
+  }, [
+    stealthHidden,
+    winStreakState.consecutiveWins,
+    winStreakState.lastEvaluatedIssue,
+    winStreakState.lastOutcome,
+    winStreakState.lastWinDetail,
+    winStreakState.totalWins,
+  ]);
 
   useEffect(() => {
     predictionRef.current = prediction;
@@ -256,7 +239,77 @@ export default function App() {
 
   useEffect(() => {
     speakerEnabledRef.current = speakerEnabled;
+    if (!speakerEnabled) {
+      stopSpeaking();
+    }
   }, [speakerEnabled]);
+
+  // Fetch public sanitized UI & background link config on mount + periodic multi-device sync
+  useEffect(() => {
+    let active = true;
+    const loadConfig = () => {
+      fetch('/api/config/ui', { cache: 'no-store' })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: { ok?: boolean; config?: AppUiConfig } | null) => {
+          if (!active || !data?.ok || !data.config) return;
+          setUiConfig((prev) => {
+            if (prev.updatedAt > 0 && data.config!.updatedAt === prev.updatedAt) {
+              return prev;
+            }
+            const linkChanged =
+              prev.updatedAt > 0 &&
+              (prev.backgroundUrl !== data.config!.backgroundUrl ||
+                prev.backgroundMode !== data.config!.backgroundMode ||
+                prev.customHash !== data.config!.customHash ||
+                prev.inviteCode !== data.config!.inviteCode);
+            if (linkChanged) {
+              setFrameReloadKey((k) => k + 1);
+            }
+            return data.config!;
+          });
+        })
+        .catch(() => {
+          // keep current config
+        });
+    };
+    loadConfig();
+    const id = window.setInterval(loadConfig, 30000);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+    };
+  }, []);
+
+  // Apply full resolved theme palette (all 10 presets + custom hex), frame shape, font style, glow/opacity/blur live
+  useEffect(() => {
+    const root = document.documentElement;
+    const palette = resolveThemePalette(activeUiConfig);
+    root.setAttribute('data-theme', activeUiConfig.themePreset);
+    root.setAttribute('data-frame-shape', activeUiConfig.frameShape);
+    root.setAttribute('data-font-style', activeUiConfig.fontStyle);
+    root.style.setProperty('--hud-opacity', String(activeUiConfig.hudOpacity));
+    root.style.setProperty('--hud-glow', String(activeUiConfig.glowIntensity));
+    root.style.setProperty('--hud-blur', `${activeUiConfig.backdropBlurPx}px`);
+    root.style.setProperty('--theme-left', palette.left);
+    root.style.setProperty('--theme-left-deep', palette.leftDeep);
+    root.style.setProperty('--theme-left-soft', palette.leftSoft);
+    root.style.setProperty('--theme-left-glow', palette.leftGlow);
+    root.style.setProperty('--theme-right', palette.right);
+    root.style.setProperty('--theme-right-deep', palette.rightDeep);
+    root.style.setProperty('--theme-right-soft', palette.rightSoft);
+    root.style.setProperty('--theme-right-glow', palette.rightGlow);
+    root.style.setProperty('--theme-gold', palette.accent);
+    root.style.setProperty('--theme-gold-deep', palette.accentDeep);
+    root.style.setProperty('--theme-gold-soft', palette.accentSoft);
+    root.style.setProperty('--theme-gold-glow', palette.accentGlow);
+    root.style.setProperty('--theme-surface', palette.surface);
+    root.style.setProperty('--theme-surface-top', palette.surfaceTop);
+    root.style.setProperty('--theme-surface-mid', palette.surfaceMid);
+    root.style.setProperty('--theme-surface-bot', palette.surfaceBot);
+    root.style.setProperty('--theme-card-top', palette.cardTop);
+    root.style.setProperty('--theme-card-mid', palette.cardMid);
+    root.style.setProperty('--theme-card-bot', palette.cardBot);
+  }, [activeUiConfig]);
 
   const pendingWalletSyncRef = useRef<{ balance: number; acctId: string } | null>(null);
   const walletSyncThrottleTimerRef = useRef<number | null>(null);
@@ -292,10 +345,6 @@ export default function App() {
 
   const pendingStageSpeechRef = useRef<HudStage | null>(null);
   const frameRegBoostUntilRef = useRef<number>(0);
-  const isVipAzxOwnerRef = useRef<boolean>(isVipAzxOwner);
-  useEffect(() => {
-    isVipAzxOwnerRef.current = isVipAzxOwner;
-  }, [isVipAzxOwner]);
 
   const applyServerSecurityState = useCallback(
     (status: ServerSecuritySnapshot, opts?: { fromManualCheck?: boolean }) => {
@@ -328,107 +377,6 @@ export default function App() {
         setWalletBalance(exact);
       }
 
-      const localCachedProfile = readLocalVerifiedProfile();
-      const serverRegistered = Boolean(status.registered);
-      const hasLiveToken = hasLiveGameTokenInStorage();
-      const effectiveRegistered =
-        serverRegistered || (Boolean(localCachedProfile?.gameRegistered) && hasLiveToken);
-
-      if (localCachedProfile?.gameRegistered && !serverRegistered && !hasLiveToken) {
-        writeLocalVerifiedProfile(localCachedProfile.name, localCachedProfile.gender, false);
-      }
-
-      if (status.profileCompleted === true) {
-        if (typeof status.userName === 'string' && status.userName) {
-          setUserName(status.userName);
-          userNameRef.current = status.userName;
-        }
-        if (typeof status.userGender === 'string' && status.userGender) {
-          setUserGender(status.userGender);
-          userGenderRef.current = status.userGender;
-        }
-        const resolvedVip =
-          typeof status.isVipAzxOwner === 'boolean'
-            ? status.isVipAzxOwner
-            : isVipAzxOwnerRef.current;
-        if (typeof status.isVipAzxOwner === 'boolean') {
-          isVipAzxOwnerRef.current = status.isVipAzxOwner;
-          setIsVipAzxOwner(status.isVipAzxOwner);
-        }
-        const requireGate = shouldOpenMemberVerification({
-          isGameRegistered: effectiveRegistered,
-          hasSubmittedProfileThisPage: hasSubmittedProfileThisPageRef.current,
-          isVipAzxOwner: resolvedVip,
-        });
-        setProfileCompleted(!requireGate);
-        if (effectiveRegistered && status.userName && status.userGender) {
-          writeLocalVerifiedProfile(status.userName, status.userGender, true);
-        }
-      } else if (
-        status.profileCompleted === false &&
-        effectiveRegistered &&
-        localCachedProfile &&
-        !localCachedProfile.isVipAzxOwner
-      ) {
-        // Non-VIP registered in KhelV in this browser: silently restore verified profile to server session
-        setProfileCompleted(true);
-        setUserName(localCachedProfile.name);
-        setUserGender(localCachedProfile.gender);
-        userNameRef.current = localCachedProfile.name;
-        userGenderRef.current = localCachedProfile.gender;
-        isVipAzxOwnerRef.current = localCachedProfile.isVipAzxOwner;
-        setIsVipAzxOwner(localCachedProfile.isVipAzxOwner);
-        const sidKey = status.sid || sessionTokenRef.current || 'default';
-        if (sessionTokenRef.current && localProfileSyncedSidRef.current !== sidKey) {
-          localProfileSyncedSidRef.current = sidKey;
-          void fetch('/api/user/profile', {
-            method: 'POST',
-            credentials: 'include',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${sessionTokenRef.current}`,
-            },
-            body: JSON.stringify({
-              name: localCachedProfile.name,
-              gender: localCachedProfile.gender,
-            }),
-          })
-            .then((res) => (res.ok ? (res.json() as Promise<ServerSecuritySnapshot>) : null))
-            .then((saved) => {
-              if (saved?.ok && typeof saved.isVipAzxOwner === 'boolean') {
-                isVipAzxOwnerRef.current = saved.isVipAzxOwner;
-                setIsVipAzxOwner(saved.isVipAzxOwner);
-              }
-            })
-            .catch(() => {});
-        }
-      } else {
-        if (typeof status.userName === 'string' && status.userName) {
-          setUserName(status.userName);
-          userNameRef.current = status.userName;
-        }
-        if (typeof status.userGender === 'string') {
-          setUserGender(status.userGender);
-          userGenderRef.current = status.userGender;
-        }
-        const resolvedVip =
-          typeof status.isVipAzxOwner === 'boolean'
-            ? status.isVipAzxOwner
-            : Boolean(localCachedProfile?.isVipAzxOwner ?? isVipAzxOwnerRef.current);
-        if (typeof status.isVipAzxOwner === 'boolean') {
-          isVipAzxOwnerRef.current = status.isVipAzxOwner;
-          setIsVipAzxOwner(status.isVipAzxOwner);
-        }
-        const requireGate = shouldOpenMemberVerification({
-          isGameRegistered: effectiveRegistered,
-          hasSubmittedProfileThisPage: hasSubmittedProfileThisPageRef.current,
-          isVipAzxOwner: resolvedVip,
-        });
-        if (requireGate) {
-          setProfileCompleted(false);
-        }
-      }
-
       const nextExpiry =
         typeof status.activationExpiresAt === 'number' && Number.isFinite(status.activationExpiresAt)
           ? status.activationExpiresAt
@@ -436,17 +384,46 @@ export default function App() {
             ? null
             : activationExpiresAtRef.current;
 
+      const nextNumberExpiry =
+        typeof status.numberActivationExpiresAt === 'number' && Number.isFinite(status.numberActivationExpiresAt)
+          ? status.numberActivationExpiresAt
+          : status.numberActivationExpiresAt === null
+            ? null
+            : numberActivationExpiresAtRef.current;
+
+      const vipNow =
+        typeof status.isVipAzxOwner === 'boolean'
+          ? status.isVipAzxOwner
+          : isVipAzxOwnerRef.current;
+      isVipAzxOwnerRef.current = vipNow;
+      setIsVipAzxOwner(vipNow);
+
       const wasUnlocked = sessionUnlockedRef.current;
+      const wasNumberUnlocked = sessionNumberUnlockedRef.current;
       const expiryValid = nextExpiry === null || isActivationActive(nextExpiry, effectiveNow);
-      const isUnlockedNow = Boolean(status.unlocked && expiryValid);
+      const numberExpiryValid =
+        nextNumberExpiry === null || isActivationActive(nextNumberExpiry, effectiveNow);
+      const keepOptimisticReg = Date.now() < frameRegBoostUntilRef.current;
+      const isRegisteredNow = Boolean(status.registered || (keepOptimisticReg && stageRef.current !== 'register'));
+      const vipFullUnlock = Boolean(vipNow && isRegisteredNow);
+      const isNumberUnlockedNow =
+        vipFullUnlock ||
+        Boolean(status.numberUnlocked && numberExpiryValid) ||
+        hasFundedNumberWallet(walletBalanceRef.current);
+      const isUnlockedNow =
+        vipFullUnlock ||
+        Boolean(status.unlocked && expiryValid) ||
+        isNumberUnlockedNow;
+
       sessionUnlockedRef.current = isUnlockedNow;
-      activationExpiresAtRef.current = isUnlockedNow ? nextExpiry : null;
-      setActivationExpiresAt(isUnlockedNow ? nextExpiry : null);
-      setClockNowMs(effectiveNow);
+      sessionNumberUnlockedRef.current = isNumberUnlockedNow;
+      activationExpiresAtRef.current = isUnlockedNow && !vipFullUnlock ? nextExpiry : null;
+      numberActivationExpiresAtRef.current = isNumberUnlockedNow && !vipFullUnlock ? nextNumberExpiry : null;
+      setNumberUnlocked(isNumberUnlockedNow);
 
       if (isUnlockedNow) {
         setWalletCheckStatus('verified');
-        if (!wasUnlocked) {
+        if (!wasUnlocked || (isNumberUnlockedNow && !wasNumberUnlocked)) {
           void wingoDataPipeline.syncInterval('1m', true);
         }
       } else {
@@ -461,15 +438,10 @@ export default function App() {
         }
       }
 
-      const keepOptimisticReg = Date.now() < frameRegBoostUntilRef.current;
-      const vipFlag =
-        typeof status.isVipAzxOwner === 'boolean'
-          ? status.isVipAzxOwner
-          : localCachedProfile
-            ? localCachedProfile.isVipAzxOwner
-            : isVipAzxOwnerRef.current;
       setSignals((prev) => ({
-        isRegistered: Boolean(status.registered || isUnlockedNow || (keepOptimisticReg && prev.isRegistered)),
+        isRegistered: Boolean(
+          status.registered || isUnlockedNow || (keepOptimisticReg && prev.isRegistered)
+        ),
         depositAmount:
           typeof status.walletBalance === 'number' && Number.isFinite(status.walletBalance)
             ? status.walletBalance
@@ -477,7 +449,8 @@ export default function App() {
         inWinGoPage: Boolean(status.inWinGoPage || prev.inWinGoPage),
         walletCheckPassed: isUnlockedNow,
         hasUnlockedMember: isUnlockedNow,
-        vipNoDeposit: vipFlag,
+        hasNumberUnlock: isNumberUnlockedNow,
+        vipNoDeposit: vipNow,
       }));
     },
     []
@@ -554,6 +527,7 @@ export default function App() {
         walletBalance: number | null;
         prediction: WinGoPredictionResult | null;
         hasGeneratedPrediction: boolean;
+        numberUnlocked: boolean;
       }>
     ) => {
       if (!speakerEnabledRef.current) return false;
@@ -567,6 +541,7 @@ export default function App() {
             prediction: override?.prediction ?? prediction,
             hasGeneratedPrediction:
               override?.hasGeneratedPrediction ?? hasGeneratedPrediction,
+            numberUnlocked: override?.numberUnlocked ?? sessionNumberUnlockedRef.current,
             vipNoDeposit: isVipAzxOwnerRef.current,
           });
       pendingStageSpeechRef.current = null;
@@ -628,7 +603,7 @@ export default function App() {
 
   // Announce stage transitions across Register, Deposit, and Prediction pages
   useEffect(() => {
-    if (showSplash || !profileCompleted) {
+    if (showSplash) {
       prevStageRef.current = stage;
       return;
     }
@@ -642,6 +617,7 @@ export default function App() {
             walletBalance: walletBalanceRef.current,
             prediction: null,
             hasGeneratedPrediction: false,
+            numberUnlocked: sessionNumberUnlockedRef.current,
             vipNoDeposit: isVipAzxOwnerRef.current,
           }),
           {
@@ -653,7 +629,7 @@ export default function App() {
         );
       }
     }
-  }, [intervalMode, profileCompleted, showSplash, stage]);
+  }, [intervalMode, showSplash, stage]);
 
   const applyPipelineSnapshot = useCallback(
     (snap: ReturnType<typeof wingoDataPipeline.getState>) => {
@@ -701,14 +677,19 @@ export default function App() {
         return;
       }
 
-      // Smoothly apply Gemini AI consensus upgrade for the currently GEN-revealed issue only
+      // Smoothly apply Gemini AI consensus or ₹1,000 tier digit reveal for the currently GEN-revealed issue
+      const tier2DigitRevealedNow =
+        sessionNumberUnlockedRef.current &&
+        snap.precomputedResult &&
+        snap.precomputedResult.predictedDigit >= 0 &&
+        (predictionRef.current?.predictedDigit ?? -1) < 0;
       if (
         hasGeneratedPredictionRef.current &&
         generatedIssueRef.current === targetIssue &&
         snap.precomputedResult &&
         snap.precomputedResult.nextIssue === targetIssue &&
-        snap.precomputedResult.aiEnhanced &&
-        !predictionRef.current?.aiEnhanced
+        ((snap.precomputedResult.aiEnhanced && !predictionRef.current?.aiEnhanced) ||
+          tier2DigitRevealedNow)
       ) {
         setPrediction(snap.precomputedResult);
         setWinStreakState((prev) =>
@@ -767,7 +748,6 @@ export default function App() {
       const rem = wingoDataPipeline.getSyncedCountdown(activeIv);
       const syncedNow = wingoDataPipeline.getServerNowMs(activeIv);
       setCountdown(rem);
-      setClockNowMs(syncedNow);
 
       if (stageRef.current === 'result' && rem >= 1 && rem <= 5) {
         const periodKey = nextPeriodRef.current || latestPeriodRef.current || 'live';
@@ -779,7 +759,11 @@ export default function App() {
       }
 
       const activeExpiry = activationExpiresAtRef.current;
-      if (sessionUnlockedRef.current && activeExpiry && syncedNow >= activeExpiry) {
+      const activeNumExpiry = numberActivationExpiresAtRef.current;
+      if (
+        (sessionUnlockedRef.current && activeExpiry && syncedNow >= activeExpiry) ||
+        (sessionNumberUnlockedRef.current && activeNumExpiry && syncedNow >= activeNumExpiry)
+      ) {
         void syncServerSecurityStatus();
       }
 
@@ -796,7 +780,7 @@ export default function App() {
     };
   }, [stage, applyPipelineSnapshot, syncServerSecurityStatus]);
 
-  // React in 0ms to SSE server-pushed session state transitions (Register -> Deposit -> Unlock)
+  // React in 0ms to SSE server-pushed session state transitions (Register -> Deposit -> ₹500 -> ₹1,000)
   useEffect(() => {
     const unsubSession = wingoDataPipeline.subscribeSession((sess) => {
       // Ignore stale pre-unlock WinGo poll payloads that report unlocked:false after session already unlocked
@@ -809,16 +793,19 @@ export default function App() {
         ok: true,
         registered: sess.registered,
         unlocked: sess.unlocked,
+        numberUnlocked: sess.numberUnlocked,
         activationExpiresAt: sess.activationExpiresAt,
+        numberActivationExpiresAt: sess.numberActivationExpiresAt,
         accountId: sess.accountId,
         walletBalance: sess.walletBalance,
+        isVipAzxOwner: sess.isVipAzxOwner,
       });
     });
     return unsubSession;
   }, [applyServerSecurityState]);
 
   const navigateBackgroundGame = useCallback(
-    (target: 'login' | 'register' | 'deposit' | 'wingo') => {
+    (target: 'register' | 'login' | 'deposit' | 'wingo') => {
       const win = iframeRef.current?.contentWindow;
       if (!win) return;
       try {
@@ -830,10 +817,9 @@ export default function App() {
     []
   );
 
-  // Auto-open Deposit (#/wallet/Recharge) for simple users right after registration, and WinGo 1 Min on unlock
+  // Auto-open Deposit (#/wallet/Recharge) reliably after registration, and WinGo 1 Min upon unlock
   useEffect(() => {
-    const prevStage = prevNavStageRef.current;
-    prevNavStageRef.current = stage;
+    if (showSplash || showOwnerVerification) return;
 
     if (stage === 'register') {
       autoOpenedDepositRef.current = false;
@@ -841,34 +827,34 @@ export default function App() {
       return;
     }
 
-    if (
-      stage === 'add_balance' &&
-      prevStage === 'register' &&
-      !isVipAzxOwnerRef.current &&
-      !autoOpenedDepositRef.current
-    ) {
-      autoOpenedDepositRef.current = true;
-      const t = window.setTimeout(() => {
-        if (stageRef.current === 'add_balance' && !isVipAzxOwnerRef.current) {
-          navigateBackgroundGame('deposit');
-        }
-      }, 120);
-      return () => window.clearTimeout(t);
-    }
-
-    if (stage !== 'result') {
+    if (stage === 'add_balance') {
       autoOpenedWinGoRef.current = false;
+      if (!autoOpenedDepositRef.current) {
+        autoOpenedDepositRef.current = true;
+        navigateBackgroundGame('deposit');
+        const t = window.setTimeout(() => {
+          if (stageRef.current === 'add_balance') {
+            navigateBackgroundGame('deposit');
+          }
+        }, 220);
+        return () => window.clearTimeout(t);
+      }
       return;
     }
-    if (!autoOpenedWinGoRef.current) {
+
+    if (stage === 'result' && !autoOpenedWinGoRef.current) {
       autoOpenedWinGoRef.current = true;
       navigateBackgroundGame('wingo');
     }
-  }, [stage, navigateBackgroundGame]);
+  }, [showSplash, showOwnerVerification, stage, navigateBackgroundGame]);
 
   const handleFrameLoad = useCallback(() => {
     if (stageRef.current === 'result') {
       navigateBackgroundGame('wingo');
+    } else if (stageRef.current === 'add_balance') {
+      navigateBackgroundGame('deposit');
+    } else if (!hasLiveGameTokenInStorage()) {
+      navigateBackgroundGame(isVipAzxOwnerRef.current ? 'login' : 'register');
     }
   }, [navigateBackgroundGame]);
 
@@ -944,9 +930,6 @@ export default function App() {
         setWalletBalance(exact);
       }
       setSignals((prev) => (prev.isRegistered ? prev : { ...prev, isRegistered: true }));
-      if (userNameRef.current && userGenderRef.current) {
-        writeLocalVerifiedProfile(userNameRef.current, userGenderRef.current, true);
-      }
 
       const syncRegistrationToServer = (token: string) => {
         const reqSeq = ++frameSyncSeqRef.current;
@@ -1127,22 +1110,22 @@ export default function App() {
   const handleLogoutDetected = useCallback(() => {
     clearWalletTimers();
     frameRegBoostUntilRef.current = 0;
+    autoOpenedDepositRef.current = false;
     autoOpenedWinGoRef.current = false;
-    hasSubmittedProfileThisPageRef.current = false;
-    setProfileCompleted(false);
+    setActiveWinCelebration(null);
     clearWinStreakState();
     setWinStreakState(createInitialWinStreakState());
-    if (userNameRef.current && userGenderRef.current) {
-      writeLocalVerifiedProfile(userNameRef.current, userGenderRef.current, false);
-    }
+    lastCelebratedWinKeyRef.current = '';
     accountIdRef.current = '';
     walletBalanceRef.current = null;
     sessionUnlockedRef.current = false;
+    sessionNumberUnlockedRef.current = false;
     activationExpiresAtRef.current = null;
+    numberActivationExpiresAtRef.current = null;
     generatedIssueRef.current = '';
     setAccountId('');
     setWalletBalance(null);
-    setActivationExpiresAt(null);
+    setNumberUnlocked(false);
     setWalletCheckStatus('idle');
     setHasGeneratedPrediction(false);
     setPrediction(null);
@@ -1153,6 +1136,8 @@ export default function App() {
       inWinGoPage: false,
       walletCheckPassed: false,
       hasUnlockedMember: false,
+      hasNumberUnlock: false,
+      vipNoDeposit: isVipAzxOwnerRef.current,
     });
     const token = sessionTokenRef.current;
     if (token) {
@@ -1223,86 +1208,6 @@ export default function App() {
     [postFrameTelemetry]
   );
 
-  const handleSubmitProfile = useCallback(
-    async ({ name, gender }: { name: string; gender: UserGender }) => {
-      setIsSavingProfile(true);
-      setProfileError('');
-      try {
-        let token = sessionTokenRef.current;
-        if (!token) {
-          token = await rebootstrapSession();
-        }
-        if (!token) {
-          setProfileError('Session initialization failed. Please try again.');
-          return;
-        }
-        const liveTokenPresent = hasLiveGameTokenInStorage();
-        let res = await fetch('/api/user/profile', {
-          method: 'POST',
-          credentials: 'include',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ name, gender, hasLiveGameToken: liveTokenPresent }),
-        });
-        if (res.status === 401) {
-          token = await rebootstrapSession();
-          if (token) {
-            res = await fetch('/api/user/profile', {
-              method: 'POST',
-              credentials: 'include',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${token}`,
-              },
-              body: JSON.stringify({ name, gender, hasLiveGameToken: liveTokenPresent }),
-            });
-          }
-        }
-        const data = (await res.json()) as ServerSecuritySnapshot & { error?: string };
-        if (!res.ok || !data?.ok) {
-          setProfileError(data?.error || 'Could not save profile.');
-          return;
-        }
-        hasSubmittedProfileThisPageRef.current = true;
-        const nextVip = Boolean(data.isVipAzxOwner);
-        if (!nextVip && !liveTokenPresent) {
-          frameRegBoostUntilRef.current = 0;
-          autoOpenedDepositRef.current = false;
-        }
-        applyServerSecurityState(data);
-        writeLocalVerifiedProfile(
-          data.userName || name,
-          data.userGender || gender,
-          Boolean(data.registered)
-        );
-        setProfileCompleted(true);
-        requestLiveWalletCheck(true);
-        if (iframeRef.current?.contentWindow) {
-          try {
-            iframeRef.current.contentWindow.postMessage(
-              { type: 'PRIME_VIP_MODE', allowLogin: nextVip },
-              window.location.origin
-            );
-          } catch {
-            // ignore
-          }
-        }
-        if (nextVip && liveTokenPresent && !data.registered) {
-          handleRegisterDetected();
-        } else if (!nextVip && (!data.registered || !liveTokenPresent)) {
-          navigateBackgroundGame('register');
-        }
-      } catch {
-        setProfileError('Network error while saving profile.');
-      } finally {
-        setIsSavingProfile(false);
-      }
-    },
-    [applyServerSecurityState, handleRegisterDetected, navigateBackgroundGame, rebootstrapSession, requestLiveWalletCheck]
-  );
-
   const handleWinGoDetected = useCallback(
     (_detectedInterval?: WinGoInterval) => {
       if (sessionUnlockedRef.current) {
@@ -1315,7 +1220,6 @@ export default function App() {
 
   const handleRegisterView = useCallback(() => {
     if (
-      !isVipAzxOwnerRef.current &&
       !sessionUnlockedRef.current &&
       !hasLiveGameTokenInStorage() &&
       Date.now() >= frameRegBoostUntilRef.current
@@ -1327,10 +1231,89 @@ export default function App() {
 
   const handleSplashComplete = useCallback(() => {
     setShowSplash(false);
-    if (speakerEnabledRef.current && profileCompleted) {
+    if (speakerEnabledRef.current) {
       speakCurrentPage({ onSplash: false, stage });
     }
-  }, [profileCompleted, speakCurrentPage, stage]);
+  }, [speakCurrentPage, stage]);
+
+  const handleSecretOwnerUnlock = useCallback(() => {
+    setShowOwnerVerification(true);
+    setShowSplash(false);
+  }, []);
+
+  const handleSecretAdminUnlock = useCallback(() => {
+    setShowAdminPanel(true);
+    setShowSplash(false);
+  }, []);
+
+  const handleAdminConfigSaved = useCallback((nextConfig: AppUiConfig, reloadFrame = false) => {
+    setUiConfig(nextConfig);
+    if (reloadFrame) {
+      setFrameReloadKey((k) => k + 1);
+    }
+  }, []);
+
+  const handleSubmitOwnerProfile = useCallback(
+    async (profile: { name: string; gender: UserGender }) => {
+      let token = sessionTokenRef.current;
+      if (!token) {
+        token = await rebootstrapSession();
+      }
+      if (!token) {
+        throw new Error('Missing server session');
+      }
+      let res = await fetch('/api/user/profile', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(profile),
+      });
+      if (res.status === 401) {
+        const freshToken = await rebootstrapSession();
+        if (!freshToken) {
+          throw new Error('Session expired');
+        }
+        res = await fetch('/api/user/profile', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${freshToken}`,
+          },
+          body: JSON.stringify(profile),
+        });
+      }
+      const data = (await res.json()) as ServerSecuritySnapshot & { error?: string };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Verification failed');
+      }
+      applyServerSecurityState(data);
+      setShowOwnerVerification(false);
+
+      const vipActive = Boolean(data.isVipAzxOwner);
+      try {
+        iframeRef.current?.contentWindow?.postMessage(
+          { type: 'PRIME_VIP_MODE', allowLogin: vipActive },
+          window.location.origin
+        );
+      } catch {
+        // ignore
+      }
+      if (vipActive && !data.registered) {
+        window.setTimeout(() => {
+          navigateBackgroundGame('login');
+        }, 60);
+      } else if (!data.registered) {
+        window.setTimeout(() => {
+          navigateBackgroundGame('register');
+        }, 60);
+      }
+    },
+    [applyServerSecurityState, navigateBackgroundGame, rebootstrapSession]
+  );
 
   const handleManualGenPrediction = useCallback(async () => {
     if (!sessionUnlockedRef.current) return;
@@ -1369,6 +1352,7 @@ export default function App() {
         interval: targetInterval,
         prediction: result,
         hasGeneratedPrediction: true,
+        numberUnlocked: sessionNumberUnlockedRef.current,
       });
     };
 
@@ -1410,13 +1394,30 @@ export default function App() {
     }
   }, [latestPeriod, nextPeriod, speakCurrentPage]);
 
-  const activationTimerText = formatActivationTimer(activationExpiresAt, clockNowMs);
+  const effectiveNumberUnlocked =
+    numberUnlocked ||
+    resolvePredictionTier({
+      isRegistered: signals.isRegistered,
+      depositAmount: walletBalance ?? signals.depositAmount,
+      walletCheckPassed: signals.walletCheckPassed,
+      hasUnlockedMember: signals.hasUnlockedMember,
+      hasNumberUnlock: numberUnlocked,
+      vipNoDeposit: isVipAzxOwner,
+    }) === 'full';
+
+  const effectiveIframeSrc = resolveEffectiveIframeSrc(uiConfig);
 
   return (
-    <main className="relative h-[100dvh] w-screen overflow-hidden bg-[#020614]">
+    <main
+      data-frame-shape={activeUiConfig.frameShape}
+      data-font-style={activeUiConfig.fontStyle}
+      className="relative h-[100dvh] w-screen overflow-hidden bg-[var(--theme-surface)]"
+    >
       <GameBackgroundFrame
         iframeRef={iframeRef}
-        vipAllowLogin={profileCompleted && isVipAzxOwner}
+        srcUrl={effectiveIframeSrc}
+        reloadKey={frameReloadKey}
+        vipAllowLogin={isVipAzxOwner}
         onFrameLoad={handleFrameLoad}
         onRegisterDetected={handleRegisterDetected}
         onWalletUpdate={handleWalletUpdate}
@@ -1429,17 +1430,23 @@ export default function App() {
         onWithdrawalAccount={handleWithdrawalAccount}
       />
 
-      <ElectricEmberCanvas panelRef={panelContainerRef} hidden={stealthHidden || !profileCompleted} />
+      <ElectricEmberCanvas
+        panelRef={panelContainerRef}
+        hidden={stealthHidden || !activeUiConfig.showEmbers}
+        uiConfig={activeUiConfig}
+      />
 
       {showSplash ? (
-        <SplashScreen onComplete={handleSplashComplete} />
-      ) : !profileCompleted ? (
+        <SplashScreen
+          onComplete={handleSplashComplete}
+          onSecretOwnerUnlock={handleSecretOwnerUnlock}
+          onSecretAdminUnlock={handleSecretAdminUnlock}
+          uiConfig={activeUiConfig}
+        />
+      ) : showOwnerVerification ? (
         <UserProfileGate
-          initialName={isVipAzxOwner ? '' : userName}
-          initialGender={isVipAzxOwner ? '' : userGender}
-          isSubmitting={isSavingProfile}
-          errorMessage={profileError}
-          onSubmitProfile={handleSubmitProfile}
+          onSubmit={handleSubmitOwnerProfile}
+          onCancel={() => setShowOwnerVerification(false)}
         />
       ) : (
         <FloatingDragonHud
@@ -1454,29 +1461,18 @@ export default function App() {
           walletBalance={walletBalance}
           walletCheckStatus={walletCheckStatus}
           hasGeneratedPrediction={hasGeneratedPrediction}
+          numberUnlocked={effectiveNumberUnlocked}
           signalPulseKey={signalPulseKey}
           winStreak={winStreakState.consecutiveWins}
           winStreakTotalWins={winStreakState.totalWins}
           winStreakLastOutcome={winStreakState.lastOutcome}
           accountId={accountId}
-          activationTimerText={activationTimerText}
           vipNoDeposit={isVipAzxOwner}
           stealthHidden={stealthHidden}
+          uiConfig={activeUiConfig}
           panelContainerRef={panelContainerRef}
-          onActionLogin={() => {
-            if (iframeRef.current?.contentWindow && isVipAzxOwnerRef.current) {
-              try {
-                iframeRef.current.contentWindow.postMessage(
-                  { type: 'PRIME_VIP_MODE', allowLogin: true },
-                  window.location.origin
-                );
-              } catch {
-                // ignore
-              }
-            }
-            navigateBackgroundGame('login');
-          }}
           onActionRegister={() => navigateBackgroundGame('register')}
+          onActionLogin={() => navigateBackgroundGame('login')}
           onActionDeposit={() => navigateBackgroundGame('deposit')}
           onActionWinGo={() => navigateBackgroundGame('wingo')}
           onCheckWallet={startLiveWalletVerification}
@@ -1484,6 +1480,23 @@ export default function App() {
           onToggleStealthHide={() => setStealthHidden((prev) => !prev)}
         />
       )}
+
+      {showAdminPanel && (
+        <AdminPanelModal
+          currentConfig={uiConfig}
+          onLivePreview={setPreviewConfig}
+          onConfigSaved={handleAdminConfigSaved}
+          onClose={() => {
+            setPreviewConfig(null);
+            setShowAdminPanel(false);
+          }}
+        />
+      )}
+
+      <WinPartyPopup
+        celebration={stealthHidden ? null : activeWinCelebration}
+        onDismiss={() => setActiveWinCelebration(null)}
+      />
     </main>
   );
 }

@@ -26,6 +26,15 @@ export const PEACEFUL_UNLOCK_NOTES: readonly PeacefulChimeNote[] = [
   { frequencyHz: 659.25, delaySeconds: 0.11, durationSeconds: 1.0, peakGain: 0.032, type: 'sine' },
 ];
 
+export const PEACEFUL_WIN_CELEBRATION_NOTES: readonly PeacefulChimeNote[] = [
+  { frequencyHz: 110.0, delaySeconds: 0.0, durationSeconds: 0.12, peakGain: 0.05, type: 'triangle' },
+  { frequencyHz: 523.25, delaySeconds: 0.02, durationSeconds: 0.65, peakGain: 0.048, type: 'sine' },
+  { frequencyHz: 659.25, delaySeconds: 0.09, durationSeconds: 0.72, peakGain: 0.044, type: 'sine' },
+  { frequencyHz: 783.99, delaySeconds: 0.16, durationSeconds: 0.85, peakGain: 0.042, type: 'triangle' },
+  { frequencyHz: 987.77, delaySeconds: 0.23, durationSeconds: 0.95, peakGain: 0.036, type: 'sine' },
+  { frequencyHz: 1046.5, delaySeconds: 0.3, durationSeconds: 1.1, peakGain: 0.045, type: 'sine' },
+];
+
 export const PEACEFUL_AMBIENT_LAYERS: readonly PeacefulAmbientLayer[] = [
   { frequencyHz: 130.81, gain: 0.013, type: 'sine', detuneCents: -3 },
   { frequencyHz: 196.0, gain: 0.011, type: 'sine', detuneCents: 2 },
@@ -195,6 +204,15 @@ export function playPeacefulSignalChime(): boolean {
 
 export function playPeacefulUnlockChime(): boolean {
   return playPeacefulNotes(PEACEFUL_UNLOCK_NOTES);
+}
+
+let lastWinCelebrationMs = 0;
+
+export function playWinCelebrationSound(): boolean {
+  const now = Date.now();
+  if (now - lastWinCelebrationMs < 600) return false;
+  lastWinCelebrationMs = now;
+  return playPeacefulNotes(PEACEFUL_WIN_CELEBRATION_NOTES);
 }
 
 export type HapticFeedbackKind = 'prediction' | 'countdown';

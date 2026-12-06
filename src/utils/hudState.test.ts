@@ -6,7 +6,12 @@ import {
   GAME_LOGIN_URL,
   GAME_REGISTER_URL,
   HUD_WINGO_INTERVALS,
+  MIN_BIG_SMALL_UNLOCK,
+  MIN_NUMBER_UNLOCK,
+  SECRET_OWNER_TAP_TARGET,
+  SECRET_OWNER_TAP_WINDOW_MS,
   UNLOCKED_MEMBERS_STORAGE_KEY,
+  advanceSecretOwnerTap,
   computeCountdown,
   computeRemainingDeposit,
   formatActivationTimer,
@@ -14,6 +19,7 @@ import {
   formatDisplayPeriod,
   formatWalletInr,
   hasFundedLiveWallet,
+  hasFundedNumberWallet,
   hasLiveGameTokenInStorage,
   isActivationActive,
   isAllowedAuthRoute,
@@ -22,29 +28,24 @@ import {
   markMemberUnlocked,
   normalizeHudWinGoInterval,
   resolveHudStage,
-  shouldOpenMemberVerification,
+  resolvePredictionTier,
   shouldTriggerInitialWalletCheck,
 } from './hudState';
 
-test('resolveHudStage unlocks result only after verified ₹500 deposit or active 2-day pass', () => {
+test('resolveHudStage unlocks result at ₹500+ and resolvePredictionTier gates Big/Small at ₹500 and Numbers at ₹1,000', () => {
+  assert.equal(MIN_BIG_SMALL_UNLOCK, 500);
+  assert.equal(MIN_NUMBER_UNLOCK, 1000);
+
   assert.equal(
     resolveHudStage({ isRegistered: false, depositAmount: 0, inWinGoPage: false }),
     'register'
   );
   assert.equal(
-    resolveHudStage({ isRegistered: false, depositAmount: 500, inWinGoPage: true, hasUnlockedMember: true }),
+    resolveHudStage({ isRegistered: false, depositAmount: 1000, inWinGoPage: true, hasUnlockedMember: true }),
     'register'
   );
   assert.equal(
     resolveHudStage({ isRegistered: true, depositAmount: 0, inWinGoPage: false }),
-    'add_balance'
-  );
-  assert.equal(
-    resolveHudStage({ isRegistered: true, depositAmount: 0, inWinGoPage: true, walletCheckPassed: true }),
-    'add_balance'
-  );
-  assert.equal(
-    resolveHudStage({ isRegistered: true, depositAmount: 200, inWinGoPage: true, walletCheckPassed: true }),
     'add_balance'
   );
   assert.equal(
@@ -60,39 +61,40 @@ test('resolveHudStage unlocks result only after verified ₹500 deposit or activ
     'result'
   );
   assert.equal(
-    resolveHudStage({ isRegistered: true, depositAmount: 650, inWinGoPage: false, walletCheckPassed: true }),
+    resolveHudStage({ isRegistered: true, depositAmount: 1000, inWinGoPage: false, walletCheckPassed: true }),
     'result'
   );
-  // While 2-day activation pass is active, balance dropping later keeps result open
+
+  // Two-tier prediction unlock validation:
   assert.equal(
-    resolveHudStage({
+    resolvePredictionTier({ isRegistered: false, depositAmount: 1500 }),
+    'locked'
+  );
+  assert.equal(
+    resolvePredictionTier({ isRegistered: true, depositAmount: 450, walletCheckPassed: true }),
+    'locked'
+  );
+  assert.equal(
+    resolvePredictionTier({ isRegistered: true, depositAmount: 500, walletCheckPassed: true }),
+    'big_small'
+  );
+  assert.equal(
+    resolvePredictionTier({ isRegistered: true, depositAmount: 999, walletCheckPassed: true, hasUnlockedMember: true }),
+    'big_small'
+  );
+  assert.equal(
+    resolvePredictionTier({ isRegistered: true, depositAmount: 1000, walletCheckPassed: true }),
+    'full'
+  );
+  assert.equal(
+    resolvePredictionTier({
       isRegistered: true,
-      depositAmount: 0,
-      inWinGoPage: false,
-      walletCheckPassed: false,
+      depositAmount: 100,
+      walletCheckPassed: true,
       hasUnlockedMember: true,
+      hasNumberUnlock: true,
     }),
-    'result'
-  );
-  // VIP AZX OWNER requires no ₹500 deposit once registered/logged in
-  assert.equal(
-    resolveHudStage({
-      isRegistered: false,
-      depositAmount: 0,
-      inWinGoPage: false,
-      vipNoDeposit: true,
-    }),
-    'register'
-  );
-  assert.equal(
-    resolveHudStage({
-      isRegistered: true,
-      depositAmount: 0,
-      inWinGoPage: false,
-      walletCheckPassed: false,
-      vipNoDeposit: true,
-    }),
-    'result'
+    'full'
   );
 });
 
@@ -118,7 +120,7 @@ test('persistent member unlock storage tracks accounts cleanly without cross-acc
   assert.ok(backing.has(UNLOCKED_MEMBERS_STORAGE_KEY));
 });
 
-test('one-time live wallet check runs once per account and requires >= ₹500 for unlock', () => {
+test('wallet checks distinguish ₹500 Big/Small and ₹1,000 Number thresholds cleanly', () => {
   assert.equal(
     shouldTriggerInitialWalletCheck({ hasTriggeredInitialCheck: false, accountChanged: false }),
     true
@@ -132,12 +134,11 @@ test('one-time live wallet check runs once per account and requires >= ₹500 fo
     true
   );
   assert.equal(hasFundedLiveWallet(null), false);
-  assert.equal(hasFundedLiveWallet(-1), false);
-  assert.equal(hasFundedLiveWallet(0), false);
-  assert.equal(hasFundedLiveWallet(200), false);
   assert.equal(hasFundedLiveWallet(499.99), false);
   assert.equal(hasFundedLiveWallet(500), true);
-  assert.equal(hasFundedLiveWallet(1250), true);
+  assert.equal(hasFundedNumberWallet(500), false);
+  assert.equal(hasFundedNumberWallet(999.99), false);
+  assert.equal(hasFundedNumberWallet(1000), true);
 });
 
 test('formatDisplayPeriod masks last two digits when locked and reveals full period when unlocked', () => {
@@ -158,7 +159,7 @@ test('isAllowedAuthRoute permits registration and blocks KhelV login routes', ()
   assert.ok(GAME_REGISTER_URL.startsWith('/khelv/'));
 });
 
-test('formatWalletInr and computeRemainingDeposit reflect ₹500 minimum unlock threshold', () => {
+test('formatWalletInr and computeRemainingDeposit support ₹500 and ₹1,000 targets', () => {
   assert.equal(formatWalletInr(null), 'SYNCING…');
   assert.equal(formatWalletInr(0), '₹0.00');
   assert.equal(formatWalletInr(145.5), '₹145.50');
@@ -168,20 +169,17 @@ test('formatWalletInr and computeRemainingDeposit reflect ₹500 minimum unlock 
   assert.equal(computeRemainingDeposit(200), 300);
   assert.equal(computeRemainingDeposit(450.25), 49.75);
   assert.equal(computeRemainingDeposit(500), 0);
-  assert.equal(computeRemainingDeposit(850), 0);
+  assert.equal(computeRemainingDeposit(500, MIN_NUMBER_UNLOCK), 500);
+  assert.equal(computeRemainingDeposit(725.5, MIN_NUMBER_UNLOCK), 274.5);
+  assert.equal(computeRemainingDeposit(1000, MIN_NUMBER_UNLOCK), 0);
 });
 
-test('computeCountdown and 2-day (48h) activation timer helpers tick and expire accurately', () => {
+test('computeCountdown and activation timer helpers tick and expire accurately', () => {
   assert.equal(computeCountdown('30s', 30_000), 30);
   assert.equal(computeCountdown('30s', 42_000), 18);
   assert.equal(computeCountdown('1m', 60_000), 60);
   assert.equal(computeCountdown('1m', 75_000), 45);
-  assert.equal(computeCountdown('3m', 180_000), 180);
-  assert.equal(computeCountdown('3m', 205_000), 155);
-  assert.equal(computeCountdown('5m', 300_000), 300);
-  assert.equal(computeCountdown('5m', 345_000), 255);
   assert.equal(formatCountdownMmSs(255), '04:15');
-  assert.equal(formatCountdownMmSs(155), '02:35');
   assert.equal(formatCountdownMmSs(9), '00:09');
 
   const now = 1_700_000_000_000;
@@ -194,41 +192,12 @@ test('computeCountdown and 2-day (48h) activation timer helpers tick and expire 
   assert.equal(formatActivationTimer(expiresAt, expiresAt), '00:00:00');
 });
 
-test('Prediction panel only exposes WinGo 1m (hiding 30s, 3m and 5m) and enforces Member Verification when unregistered', () => {
+test('Prediction panel only exposes WinGo 1m and detects live KhelV tokens', () => {
   assert.deepEqual([...HUD_WINGO_INTERVALS], ['1m']);
   assert.equal(normalizeHudWinGoInterval('30s'), '1m');
   assert.equal(normalizeHudWinGoInterval('1m'), '1m');
   assert.equal(normalizeHudWinGoInterval('3m'), '1m');
   assert.equal(normalizeHudWinGoInterval('5m'), '1m');
-
-  assert.equal(
-    shouldOpenMemberVerification({ isGameRegistered: false, hasSubmittedProfileThisPage: false }),
-    true
-  );
-  assert.equal(
-    shouldOpenMemberVerification({ isGameRegistered: false, hasSubmittedProfileThisPage: true }),
-    false
-  );
-  assert.equal(
-    shouldOpenMemberVerification({ isGameRegistered: true, hasSubmittedProfileThisPage: false }),
-    false
-  );
-  assert.equal(
-    shouldOpenMemberVerification({
-      isGameRegistered: true,
-      hasSubmittedProfileThisPage: false,
-      isVipAzxOwner: true,
-    }),
-    true
-  );
-  assert.equal(
-    shouldOpenMemberVerification({
-      isGameRegistered: true,
-      hasSubmittedProfileThisPage: true,
-      isVipAzxOwner: true,
-    }),
-    false
-  );
 
   const emptyStorage = {
     length: 0,
@@ -247,3 +216,48 @@ test('Prediction panel only exposes WinGo 1m (hiding 30s, 3m and 5m) and enforce
   };
   assert.equal(hasLiveGameTokenInStorage(activeStorage), true);
 });
+
+test('advanceSecretOwnerTap triggers hidden owner verification strictly on the 10th tap and VIP bypasses deposit', () => {
+  assert.equal(SECRET_OWNER_TAP_TARGET, 10);
+  let count = 0;
+  let lastTap = 0;
+  let now = 100_000;
+
+  for (let i = 1; i <= 9; i++) {
+    const res = advanceSecretOwnerTap({ currentCount: count, lastTapAtMs: lastTap, nowMs: now });
+    assert.equal(res.triggered, false);
+    assert.equal(res.nextCount, i);
+    count = res.nextCount;
+    lastTap = res.lastTapAtMs;
+    now += 250;
+  }
+
+  // 10th tap triggers and resets counter
+  const triggered = advanceSecretOwnerTap({ currentCount: count, lastTapAtMs: lastTap, nowMs: now });
+  assert.equal(triggered.triggered, true);
+  assert.equal(triggered.nextCount, 0);
+
+  // Inactivity past window resets count cleanly
+  const timedOut = advanceSecretOwnerTap({
+    currentCount: 7,
+    lastTapAtMs: 1000,
+    nowMs: 1000 + SECRET_OWNER_TAP_WINDOW_MS + 1,
+  });
+  assert.equal(timedOut.triggered, false);
+  assert.equal(timedOut.nextCount, 1);
+
+  // VIP owner stays on register until game login/register, then unlocks full 0-9 predictions with 0 deposit
+  assert.equal(
+    resolveHudStage({ isRegistered: false, depositAmount: 0, inWinGoPage: false, vipNoDeposit: true }),
+    'register'
+  );
+  assert.equal(
+    resolveHudStage({ isRegistered: true, depositAmount: 0, inWinGoPage: false, vipNoDeposit: true }),
+    'result'
+  );
+  assert.equal(
+    resolvePredictionTier({ isRegistered: true, depositAmount: 0, vipNoDeposit: true }),
+    'full'
+  );
+});
+

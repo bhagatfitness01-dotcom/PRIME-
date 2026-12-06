@@ -1,6 +1,7 @@
 import { getWinGoPeriodSeconds, type WinGoInterval } from './wingoEngine';
 
 export type HudStage = 'register' | 'add_balance' | 'result';
+export type PredictionUnlockTier = 'locked' | 'big_small' | 'full';
 export type HudWinGoInterval = '1m';
 export const HUD_PREDICTION_INTERVAL: HudWinGoInterval = '1m';
 export const HUD_WINGO_INTERVALS: readonly HudWinGoInterval[] = ['1m'];
@@ -20,12 +21,38 @@ export const GAME_EXTERNAL_URL = `https://www.khelv5.com/${GAME_REGISTER_HASH}`;
 export const DMPLAY_REGISTER_HASH = GAME_REGISTER_HASH;
 export const DMPLAY_REGISTER_URL = GAME_REGISTER_URL;
 export const DMPLAY_EXTERNAL_URL = GAME_EXTERNAL_URL;
-export const MIN_LIVE_WALLET_UNLOCK = 500;
-export const REQUIRED_DEPOSIT_INR = 500;
+export const MIN_BIG_SMALL_UNLOCK = 500;
+export const MIN_LIVE_WALLET_UNLOCK = MIN_BIG_SMALL_UNLOCK;
+export const REQUIRED_DEPOSIT_INR = MIN_BIG_SMALL_UNLOCK;
+export const MIN_NUMBER_UNLOCK = 1000;
+export const REQUIRED_NUMBER_DEPOSIT_INR = MIN_NUMBER_UNLOCK;
 export const ACTIVATION_DURATION_MS = 2 * 24 * 60 * 60 * 1000;
 
 export const UNLOCKED_MEMBERS_STORAGE_KEY = 'prime_khelv_unlocked_members_v1';
 export const VERIFIED_MEMBER_FALLBACK_KEY = '__khelv_verified_member__';
+export const SECRET_OWNER_TAP_TARGET = 10;
+export const SECRET_ADMIN_TAP_TARGET = 20;
+export const SECRET_OWNER_TAP_WINDOW_MS = 5000;
+export const SECRET_OWNER_PAUSE_MS = 1050;
+
+export function advanceSecretOwnerTap(params: {
+  currentCount: number;
+  lastTapAtMs: number;
+  nowMs: number;
+  targetCount?: number;
+  windowMs?: number;
+}): { nextCount: number; lastTapAtMs: number; triggered: boolean } {
+  const target = params.targetCount ?? SECRET_OWNER_TAP_TARGET;
+  const windowMs = params.windowMs ?? SECRET_OWNER_TAP_WINDOW_MS;
+  const withinWindow =
+    params.lastTapAtMs > 0 && params.nowMs - params.lastTapAtMs <= windowMs;
+  const base = withinWindow ? Math.max(0, Math.floor(params.currentCount)) : 0;
+  const next = base + 1;
+  if (next >= target) {
+    return { nextCount: 0, lastTapAtMs: 0, triggered: true };
+  }
+  return { nextCount: next, lastTapAtMs: params.nowMs, triggered: false };
+}
 
 export interface HudSessionSignals {
   isRegistered: boolean;
@@ -33,32 +60,67 @@ export interface HudSessionSignals {
   inWinGoPage: boolean;
   walletCheckPassed?: boolean;
   hasUnlockedMember?: boolean;
+  hasNumberUnlock?: boolean;
   vipNoDeposit?: boolean;
 }
 
 /**
  * Pure state machine deciding the active HUD stage from real-time game signals.
- * Starts on `register` until registration/login is detected, enters `add_balance`
- * requiring a ₹500+ deposit (bypassed for VIP AZX OWNER), and unlocks `result`.
+ * Starts on `register` until registration is detected, enters `add_balance`
+ * requiring a ₹500+ deposit for Big/Small (and ₹1,000+ for exact 0-9 Numbers),
+ * and unlocks `result`. Verified VIP owner bypasses deposit after login/register.
  */
 export function resolveHudStage(signals: HudSessionSignals): HudStage {
   if (!signals.isRegistered) {
     return 'register';
   }
-  if (signals.hasUnlockedMember || signals.vipNoDeposit) {
+  if (signals.vipNoDeposit) {
     return 'result';
   }
-  if (signals.walletCheckPassed === true && signals.depositAmount >= MIN_LIVE_WALLET_UNLOCK) {
+  if (signals.hasUnlockedMember || signals.hasNumberUnlock) {
     return 'result';
   }
-  if (signals.depositAmount >= MIN_LIVE_WALLET_UNLOCK && signals.walletCheckPassed !== false) {
+  if (signals.walletCheckPassed === true && signals.depositAmount >= MIN_BIG_SMALL_UNLOCK) {
+    return 'result';
+  }
+  if (signals.depositAmount >= MIN_BIG_SMALL_UNLOCK && signals.walletCheckPassed !== false) {
     return 'result';
   }
   return 'add_balance';
 }
 
 /**
- * Normalizes a member account identifier for persistent ₹500 unlock tracking.
+ * Resolves the two-tier prediction unlock state:
+ * - 'locked': < ₹500 (or not registered)
+ * - 'big_small': ₹500+ verified deposit (Big/Small unlocked, 0-9 numbers still locked until ₹1,000)
+ * - 'full': ₹1,000+ verified deposit or verified VIP owner (both Big/Small and 0-9 numbers unlocked)
+ */
+export function resolvePredictionTier(signals: {
+  isRegistered: boolean;
+  depositAmount: number | null | undefined;
+  walletCheckPassed?: boolean;
+  hasUnlockedMember?: boolean;
+  hasNumberUnlock?: boolean;
+  vipNoDeposit?: boolean;
+}): PredictionUnlockTier {
+  if (!signals.isRegistered) return 'locked';
+  if (signals.vipNoDeposit) return 'full';
+  const amt =
+    typeof signals.depositAmount === 'number' && Number.isFinite(signals.depositAmount)
+      ? signals.depositAmount
+      : 0;
+  const walletPermitted = signals.walletCheckPassed !== false;
+  if (signals.hasNumberUnlock || (walletPermitted && amt >= MIN_NUMBER_UNLOCK)) {
+    return 'full';
+  }
+  if (signals.hasUnlockedMember || (walletPermitted && amt >= MIN_BIG_SMALL_UNLOCK)) {
+    return 'big_small';
+  }
+  return 'locked';
+}
+
+/**
+ * Normalizes a member account identifier for persistent unlock tracking.
  */
 export function normalizeAccountKey(accountId?: string | null): string {
   const clean = typeof accountId === 'string' ? accountId.trim() : '';
@@ -92,8 +154,7 @@ export function loadUnlockedMembers(
 }
 
 /**
- * Checks whether a member already unlocked via ₹500 deposit so they stay unlocked during their 2-day pass.
- * Named accounts match only their own account key (preventing cross-account leakage).
+ * Checks whether a member already unlocked via ₹500 deposit so they stay unlocked during their pass.
  */
 export function isMemberUnlocked(
   accountId: string | undefined | null,
@@ -135,10 +196,6 @@ export function markMemberUnlocked(
   return next;
 }
 
-/**
- * Ensures the live wallet verification runs once per authenticated account session
- * rather than re-locking the prediction panel on subsequent in-game route changes.
- */
 export function shouldTriggerInitialWalletCheck(params: {
   hasTriggeredInitialCheck: boolean;
   accountChanged: boolean;
@@ -147,14 +204,26 @@ export function shouldTriggerInitialWalletCheck(params: {
 }
 
 /**
- * Returns true when a valid live game deposit/wallet meets the ₹500 unlock threshold.
+ * Returns true when a valid live game deposit/wallet meets the ₹500 Big/Small unlock threshold.
  */
 export function hasFundedLiveWallet(balance: number | null | undefined): boolean {
   return (
     balance !== null &&
     balance !== undefined &&
     Number.isFinite(balance) &&
-    balance >= MIN_LIVE_WALLET_UNLOCK
+    balance >= MIN_BIG_SMALL_UNLOCK
+  );
+}
+
+/**
+ * Returns true when a valid live game deposit/wallet meets the ₹1,000 Number (0-9) unlock threshold.
+ */
+export function hasFundedNumberWallet(balance: number | null | undefined): boolean {
+  return (
+    balance !== null &&
+    balance !== undefined &&
+    Number.isFinite(balance) &&
+    balance >= MIN_NUMBER_UNLOCK
   );
 }
 
@@ -200,13 +269,17 @@ export function formatWalletInr(balance: number | null | undefined): string {
 }
 
 /**
- * Computes remaining INR needed to reach the ₹500 unlock threshold.
+ * Computes remaining INR needed to reach the specified deposit threshold (defaults to ₹500 Big/Small).
  */
-export function computeRemainingDeposit(balance: number | null | undefined): number {
+export function computeRemainingDeposit(
+  balance: number | null | undefined,
+  targetInr: number = MIN_BIG_SMALL_UNLOCK
+): number {
+  const safeTarget = Number.isFinite(targetInr) && targetInr > 0 ? targetInr : MIN_BIG_SMALL_UNLOCK;
   if (balance === null || balance === undefined || !Number.isFinite(balance) || balance < 0) {
-    return MIN_LIVE_WALLET_UNLOCK;
+    return safeTarget;
   }
-  const remaining = MIN_LIVE_WALLET_UNLOCK - balance;
+  const remaining = safeTarget - balance;
   if (remaining <= 0) return 0;
   return Math.round(remaining * 100) / 100;
 }
@@ -260,21 +333,6 @@ export function formatActivationTimer(
   const mins = Math.floor((remSec % 3600) / 60);
   const secs = remSec % 60;
   return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-}
-
-/**
- * Member Verification must open on fresh loads/revisits when unregistered in the game,
- * and ALWAYS on refresh or close-reopen for VIP (AZAAN X PRIME) members until verified in the current page load.
- */
-export function shouldOpenMemberVerification(params: {
-  isGameRegistered: boolean;
-  hasSubmittedProfileThisPage: boolean;
-  isVipAzxOwner?: boolean;
-}): boolean {
-  if (params.hasSubmittedProfileThisPage) return false;
-  if (params.isVipAzxOwner) return true;
-  if (params.isGameRegistered) return false;
-  return true;
 }
 
 /**

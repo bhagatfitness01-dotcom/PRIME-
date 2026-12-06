@@ -9,12 +9,21 @@ export interface PendingWinStreakPrediction {
   predictedDigit: number;
 }
 
+export interface SettledWinDetail {
+  issueNumber: string;
+  predictedSize: WinGoSize;
+  predictedDigit: number;
+  actualDigit: number;
+  actualSize: WinGoSize;
+}
+
 export interface WinStreakState {
   consecutiveWins: number;
   totalWins: number;
   totalEvaluated: number;
   lastOutcome: 'WIN' | 'LOSS' | null;
   lastEvaluatedIssue: string;
+  lastWinDetail?: SettledWinDetail | null;
   pendingPredictions: PendingWinStreakPrediction[];
   evaluatedIssues: string[];
 }
@@ -26,6 +35,7 @@ export function createInitialWinStreakState(): WinStreakState {
     totalEvaluated: 0,
     lastOutcome: null,
     lastEvaluatedIssue: '',
+    lastWinDetail: null,
     pendingPredictions: [],
     evaluatedIssues: [],
   };
@@ -100,6 +110,7 @@ export function evaluateWinStreakWithDraws(
   let totalEvaluated = state.totalEvaluated;
   let lastOutcome = state.lastOutcome;
   let lastEvaluatedIssue = state.lastEvaluatedIssue;
+  let lastWinDetail = state.lastWinDetail ?? null;
   const evaluatedSet = new Set(state.evaluatedIssues);
 
   for (const pred of settled) {
@@ -111,6 +122,13 @@ export function evaluateWinStreakWithDraws(
       consecutiveWins += 1;
       totalWins += 1;
       lastOutcome = 'WIN';
+      lastWinDetail = {
+        issueNumber: pred.issueNumber,
+        predictedSize: pred.predictedSize,
+        predictedDigit: pred.predictedDigit,
+        actualDigit: draw.number,
+        actualSize: draw.size,
+      };
     } else {
       consecutiveWins = 0;
       lastOutcome = 'LOSS';
@@ -129,6 +147,7 @@ export function evaluateWinStreakWithDraws(
     totalEvaluated,
     lastOutcome,
     lastEvaluatedIssue,
+    lastWinDetail,
     pendingPredictions: remainingPending,
     evaluatedIssues: Array.from(evaluatedSet).slice(-120),
   };
@@ -163,6 +182,24 @@ export function loadWinStreakState(
           : 0,
       lastOutcome: parsed.lastOutcome === 'WIN' || parsed.lastOutcome === 'LOSS' ? parsed.lastOutcome : null,
       lastEvaluatedIssue: typeof parsed.lastEvaluatedIssue === 'string' ? parsed.lastEvaluatedIssue : '',
+      lastWinDetail:
+        parsed.lastWinDetail &&
+        typeof parsed.lastWinDetail === 'object' &&
+        typeof parsed.lastWinDetail.issueNumber === 'string' &&
+        (parsed.lastWinDetail.predictedSize === 'BIG' || parsed.lastWinDetail.predictedSize === 'SMALL') &&
+        (parsed.lastWinDetail.actualSize === 'BIG' || parsed.lastWinDetail.actualSize === 'SMALL') &&
+        typeof parsed.lastWinDetail.actualDigit === 'number'
+          ? {
+              issueNumber: parsed.lastWinDetail.issueNumber,
+              predictedSize: parsed.lastWinDetail.predictedSize,
+              predictedDigit:
+                typeof parsed.lastWinDetail.predictedDigit === 'number'
+                  ? parsed.lastWinDetail.predictedDigit
+                  : parsed.lastWinDetail.actualDigit,
+              actualDigit: parsed.lastWinDetail.actualDigit,
+              actualSize: parsed.lastWinDetail.actualSize,
+            }
+          : null,
       pendingPredictions: Array.isArray(parsed.pendingPredictions)
         ? parsed.pendingPredictions.filter(
             (p): p is PendingWinStreakPrediction =>

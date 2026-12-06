@@ -44,6 +44,9 @@ test('Win Streak increments on consecutive correct BIG/SMALL predictions and glo
     state = evaluateWinStreakWithDraws(state, settledDraws);
     assert.equal(state.consecutiveWins, i + 1);
     assert.equal(state.lastOutcome, 'WIN');
+    assert.equal(state.lastWinDetail?.issueNumber, item.issue);
+    assert.equal(state.lastWinDetail?.actualDigit, item.actualDigit);
+    assert.equal(state.lastWinDetail?.actualSize, item.predSize);
     assert.equal(isHotWinStreak(state.consecutiveWins), i + 1 > 3);
   }
 

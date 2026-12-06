@@ -31,15 +31,22 @@ test('session token issuance and tamper detection verify cleanly', () => {
   assert.equal(verifySessionToken(tok, Date.now() + 120_000), null);
 });
 
-test('unlock seal prevents client-side account forgery and enforces 2-day activation window', () => {
+test('unlock seal prevents client-side account forgery and tracks both ₹500 and ₹1,000 tiers', () => {
   const now = 1_700_000_000_000;
   assert.equal(ACTIVATION_DURATION_MS, 2 * 24 * 60 * 60 * 1000);
-  const seal = signUnlockSeal(['member-9723'], 'member-9723', ACTIVATION_DURATION_MS, now);
+  const seal = signUnlockSeal(
+    { 'member-9723': now + ACTIVATION_DURATION_MS },
+    'member-9723',
+    ACTIVATION_DURATION_MS,
+    now,
+    { 'member-9723': now + ACTIVATION_DURATION_MS }
+  );
   const parsed = verifyUnlockSeal(seal, now + 24 * 60 * 60 * 1000);
   assert.ok(parsed);
   assert.deepEqual(parsed?.unlockedAccounts, ['member-9723']);
   assert.equal(parsed?.lastAccountId, 'member-9723');
   assert.equal(parsed?.activations['member-9723'], now + ACTIVATION_DURATION_MS);
+  assert.equal(parsed?.numberActivations?.['member-9723'], now + ACTIVATION_DURATION_MS);
 
   // Must remain active until 48h and expire automatically after 2 days
   assert.equal(verifyUnlockSeal(seal, now + ACTIVATION_DURATION_MS + 1000), null);
@@ -49,7 +56,7 @@ test('unlock seal prevents client-side account forgery and enforces 2-day activa
   assert.equal(verifyUnlockSeal('invalid.token', now), null);
 });
 
-test('renewal gate cookie & evaluateDepositUnlock enforce ₹500 threshold and post-2-day re-deposit', () => {
+test('renewal gate cookie & evaluateDepositUnlock enforce ₹500 (Big/Small) and ₹1,000 (Numbers) thresholds', () => {
   const now = 1_700_000_000_000;
   const gateToken = signRenewalGate({ 'member-9723': 500 }, 30 * 24 * 3600 * 1000, now);
   const decoded = verifyRenewalGate(gateToken, now + 1000);
@@ -57,9 +64,11 @@ test('renewal gate cookie & evaluateDepositUnlock enforce ₹500 threshold and p
   assert.equal(decoded?.baselines['member-9723'], 500);
   assert.equal(verifyRenewalGate(`${gateToken}x`, now), null);
 
-  // Fresh account < 500 stays locked; >= 500 unlocks
+  // Fresh account < 500 stays locked; >= 500 unlocks Big/Small; >= 1000 unlocks Numbers
   assert.equal(evaluateDepositUnlock({ walletBalance: 499 }).shouldUnlock, false);
   assert.equal(evaluateDepositUnlock({ walletBalance: 500 }).shouldUnlock, true);
+  assert.equal(evaluateDepositUnlock({ walletBalance: 999, minUnlockInr: 1000 }).shouldUnlock, false);
+  assert.equal(evaluateDepositUnlock({ walletBalance: 1000, minUnlockInr: 1000 }).shouldUnlock, true);
 
   // Expired after 2 days with old 500 still in wallet: must NOT auto-re-unlock
   assert.equal(

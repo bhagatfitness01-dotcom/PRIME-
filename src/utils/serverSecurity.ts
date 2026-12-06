@@ -45,6 +45,7 @@ export const RENEWAL_GATE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export interface UnlockSealPayload {
   unlockedAccounts: string[];
   activations: Record<string, number>;
+  numberActivations?: Record<string, number>;
   lastAccountId: string;
   iat: number;
   exp: number;
@@ -134,7 +135,8 @@ export function signUnlockSeal(
   unlockedAccountsOrMap: readonly string[] | Record<string, number>,
   lastAccountId: string = '',
   ttlMs: number = ACTIVATION_DURATION_MS,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  numberActivationsMap?: Record<string, number>
 ): string {
   const activeMap: Record<string, number> = {};
   if (Array.isArray(unlockedAccountsOrMap)) {
@@ -159,9 +161,23 @@ export function signUnlockSeal(
     if (activeMap[acct] > maxExp) maxExp = activeMap[acct];
   }
 
+  const prunedNumberActivations: Record<string, number> = {};
+  if (numberActivationsMap && typeof numberActivationsMap === 'object') {
+    for (const [rawAcct, exp] of Object.entries(numberActivationsMap)) {
+      const clean = String(rawAcct || '').trim();
+      if (clean && typeof exp === 'number' && Number.isFinite(exp) && exp > nowMs) {
+        prunedNumberActivations[clean] = exp;
+        if (exp > maxExp) maxExp = exp;
+      }
+    }
+  }
+
   const payload: UnlockSealPayload = {
     unlockedAccounts: cleanAccounts,
     activations: prunedActivations,
+    ...(Object.keys(prunedNumberActivations).length > 0
+      ? { numberActivations: prunedNumberActivations }
+      : {}),
     lastAccountId: String(lastAccountId || '').trim(),
     iat: nowMs,
     exp: maxExp,
@@ -201,13 +217,24 @@ export function verifyUnlockSeal(
       }
     }
 
+    const numberActivations: Record<string, number> = {};
+    if (parsed.numberActivations && typeof parsed.numberActivations === 'object') {
+      for (const [acct, exp] of Object.entries(parsed.numberActivations)) {
+        const clean = String(acct || '').trim();
+        if (clean && typeof exp === 'number' && Number.isFinite(exp) && exp > nowMs) {
+          numberActivations[clean] = exp;
+        }
+      }
+    }
+
     const activeAccounts = Object.keys(activations);
-    if (activeAccounts.length === 0) {
+    if (activeAccounts.length === 0 && Object.keys(numberActivations).length === 0) {
       return null;
     }
     return {
       unlockedAccounts: activeAccounts,
       activations,
+      numberActivations,
       lastAccountId: typeof parsed.lastAccountId === 'string' ? parsed.lastAccountId : '',
       iat: Number(parsed.iat) || nowMs,
       exp: parsed.exp,
